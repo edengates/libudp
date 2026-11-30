@@ -33,11 +33,13 @@ impl PacketListenerAdapter for PacketCreateExample {
     // It gets called once the socket is bound
     async fn on_ready(&mut self, channel: &mut DatagramChannel) -> io::Result<()> {
         // send_packet(...) creates a PacketCreateAction, nothing is sent until you queue it
-        // queue(...) adds the packet to the channel buffer and calls one of the callbacks with the result
-        let packet = Packet::new(BytesMut::from(self.content.as_bytes()), self.address);
+        // queue(...) adds the packet to the channel buffer and calls one of the callbacks with the result. They have
+        // to be 'static, so they can not borrow self: clone what they need
+        let content = self.content.clone();
+        let packet = Packet::new(BytesMut::from(content.as_bytes()), self.address);
         channel.send_packet(packet).queue(
-            |_| println!("[queued] {}", self.content),
-            |error| eprintln!("The packet could not be sent: {}", error),
+            move |_| println!("[queued] {content}"),
+            |error| eprintln!("The packet could not be sent: {error}"),
         )
     }
 
