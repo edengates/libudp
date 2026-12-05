@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 Ada Morgan, John Regan and the libev contributors
+ * Copyright 2026 Ada Morgan, John Regan and the libudp contributors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -14,13 +14,14 @@
  * limitations under the License.
  */
 
-//! Every [`DatagramChannel`] has its registered [`PacketListenerAdapter`]s that deal with the handling and forwarding of
-//! events.
+//! Every [`DatagramChannel`] has its registered [`ListenerAdapter`]s that deal with the handling and forwarding of
+//! [`GenericEvent`]s.
 //!
-//! All of the [`PacketListenerAdapter`]s of a [`DatagramChannel`] are single-threaded.
+//! All of the [`ListenerAdapter`]s of a [`DatagramChannel`] are single-threaded.
 //!
 //! [`DatagramChannel`]: crate::entities::channel::middleman::DatagramChannel
-mod packet_listener;
-pub use packet_listener::PacketListener;
-mod packet_listener_adapter;
-pub use packet_listener_adapter::PacketListenerAdapter;
+//! [`GenericEvent`]: crate::events::GenericEvent
+mod event_listener;
+pub use event_listener::EventListener;
+mod listener_adapter;
+pub use listener_adapter::ListenerAdapter;

@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 Ada Morgan, John Regan and the libev contributors
+ * Copyright 2026 Ada Morgan, John Regan and the libudp contributors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -14,9 +14,8 @@
  * limitations under the License.
  */
 
-use crate::Packet;
 use bytes::BytesMut;
-use libev::ext::Request;
+use crate::handle::Request;
 use socket2::{SockAddr, SockAddrStorage};
 use std::any::Any;
 use std::mem;
@@ -42,7 +41,7 @@ impl Message {
         message
     }
 
-    pub(crate) fn send(packet: Packet, has_remote: bool) -> Box<Self> {
+    pub(crate) fn send(packet: crate::Message, has_remote: bool) -> Box<Self> {
         let address = SockAddr::from(packet.socket_address());
         let mut message = Self::new(packet.into_content());
         message.vector.iov_base = message.content.as_ptr().cast_mut().cast();

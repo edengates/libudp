@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 Ada Morgan, John Regan and the libev contributors
+ * Copyright 2026 Ada Morgan, John Regan and the libudp contributors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -20,16 +20,15 @@
 //! This module contains all implementations of [`GenericEvent`]. These are specific depending on the event that
 //! has been received by the socket.
 //!
-//! All events are forwarded by the registered [`PacketListenerAdapter`]s. Some events are specific for internal events
+//! All events are forwarded by the registered [`ListenerAdapter`]s. Some events are specific for internal events
 //! such as the [`ChannelReadyEvent`] which is only fired when a `Channel` is ready to be used.
 //!
-//! [`PacketListenerAdapter`]: crate::hooks::PacketListenerAdapter
+//! [`ListenerAdapter`]: crate::hooks::ListenerAdapter
 //! [`ChannelReadyEvent`]: channel::ChannelReadyEvent
-pub mod channel {
-    //! Events indicating that the state of a `Channel` has changed.
-    pub use libev::events::channel::{ChannelDisconnectEvent, ChannelReadyEvent, ChannelTimeoutEvent};
-}
+pub mod channel;
 mod event;
 pub(crate) use event::Event;
-pub use libev::events::GenericEvent;
-pub mod packet;
+mod generic_event;
+pub use generic_event::GenericEvent;
+pub(crate) use generic_event::Sealed;
+pub mod message;

@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 Ada Morgan, John Regan and the libev contributors
+ * Copyright 2026 Ada Morgan, John Regan and the libudp contributors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -14,26 +14,137 @@
  * limitations under the License.
  */
 
-use crate::Packet;
+use crate::Message;
 use crate::handle::event::Event;
-use crate::utils::concurrent::ScheduledExecutorService;
+use crate::handle::{Completion, CompletionService, Request};
+use crate::utils::concurrent::{SHUTDOWN, ScheduledExecutorService};
+use log::error;
+use rustc_hash::FxHashMap;
 use std::io;
+use std::mem;
 use std::os::windows::io::AsRawSocket;
-use windows_sys::Win32::Networking::WinSock::SOCKET;
+use windows_sys::Win32::Networking::WinSock::{SOCKET, SOCKET_ERROR, WSAGetLastError, WSA_IO_PENDING};
+use windows_sys::Win32::System::IO::OVERLAPPED_ENTRY;
 
-pub(crate) trait DatagramOperations {
-    fn receive_from<S: AsRawSocket>(&mut self, socket: &S, capacity: usize) -> io::Result<()>;
-
-    fn send_to<S: AsRawSocket>(&mut self, socket: &S, packet: Packet, has_remote: bool) -> io::Result<()>;
+/// The buffers of a [`ScheduledExecutorService`] for the completed operations it receives, and for the operations
+/// that are still pending.
+pub struct EventArray {
+    pub(crate) entries: Vec<OVERLAPPED_ENTRY>,
+    pub(crate) requests: FxHashMap<usize, Box<dyn Request>>,
 }
 
-impl DatagramOperations for ScheduledExecutorService {
-    fn receive_from<S: AsRawSocket>(&mut self, socket: &S, capacity: usize) -> io::Result<()> {
+impl EventArray {
+    pub(crate) fn new(_port: &CompletionService, capacity: usize) -> Self {
+        Self {
+            // SAFETY: An all-zero `OVERLAPPED_ENTRY` is valid, it only has integers and pointers.
+            entries: vec![unsafe { mem::zeroed() }; capacity.max(1)],
+            requests: FxHashMap::default(),
+        }
+    }
+}
+
+impl Drop for EventArray {
+    fn drop(&mut self) {
+        if !self.requests.is_empty() {
+            mem::forget(mem::take(&mut self.requests));
+        }
+    }
+}
+
+impl ScheduledExecutorService {
+    /// The number of operations that have been submitted and have not completed yet.
+    pub fn pending(&self) -> usize {
+        self.array.requests.len()
+    }
+
+    /// Waits for operations to complete, at most until the next scheduled task is due, and passes them to their
+    /// handlers.
+    pub fn run_worker(&mut self) -> io::Result<()> {
+        let mut entries = mem::take(&mut self.array.entries);
+        let data = self.port.poll(&mut entries, self.queue.timeout());
+        if let Ok(count) = data {
+            for entry in &entries[..count] {
+                self.handle(entry);
+            }
+        }
+        self.array.entries = entries;
+        data.map(|_| ())
+    }
+
+    pub(crate) fn receive_from<S: AsRawSocket>(&mut self, socket: &S, capacity: usize) -> io::Result<()> {
         self.submit_request(Event::receive(capacity), |event| event.start(socket.as_raw_socket() as SOCKET))
     }
 
-    fn send_to<S: AsRawSocket>(&mut self, socket: &S, packet: Packet, has_remote: bool) -> io::Result<()> {
+    pub(crate) fn send_to<S: AsRawSocket>(&mut self, socket: &S, packet: Message, has_remote: bool) -> io::Result<()> {
         self.submit_request(Event::send(packet, has_remote), |event| event.start(socket.as_raw_socket() as SOCKET))
+    }
+
+    /// Submits an operation for the handler that is being handled.
+    ///
+    /// The `call` starts the operation with the [`overlapped`](Request::overlapped) of the request and returns the
+    /// result of the Win32 function. The request is kept until the operation has completed, then it is passed to the
+    /// handler in a [`Completion`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the operation if it failed to start.
+    pub fn submit_request<R, F>(&mut self, request: Box<R>, call: F) -> io::Result<()>
+    where
+        R: Request,
+        F: FnOnce(&mut R) -> i32,
+    {
+        let request = Box::into_raw(request);
+        // SAFETY: The pointer comes from `Box::into_raw` just above, so it is valid and nothing else refers to it.
+        let response = call(unsafe { &mut *request });
+        if response == SOCKET_ERROR {
+            // SAFETY: It takes no arguments, and the last error is the one of this thread.
+            let code = unsafe { WSAGetLastError() };
+            if code != WSA_IO_PENDING {
+                // SAFETY: The pointer comes from `Box::into_raw` above, and it is not used again. The operation did not
+                // start, so the system does not refer to the request.
+                drop(unsafe { Box::from_raw(request) });
+                return Err(io::Error::from_raw_os_error(code));
+            }
+        }
+        // SAFETY: The pointer comes from `Box::into_raw` above and this is the only place that takes it back, as the
+        // branch above returned. It is the same allocation, so the `overlapped` that the system refers to does not move.
+        let mut request: Box<dyn Request> = unsafe { Box::from_raw(request) };
+        self.array.requests.insert(request.overlapped() as usize, request);
+        Ok(())
+    }
+
+    fn handle(&mut self, entry: &OVERLAPPED_ENTRY) {
+        if entry.lpOverlapped.is_null() {
+            self.is_shutdown |= entry.lpCompletionKey == SHUTDOWN;
+            return;
+        }
+        let Some(request) = self.array.requests.remove(&(entry.lpOverlapped as usize)) else {
+            return;
+        };
+        let completion = Completion::new(request, entry.dwNumberOfBytesTransferred as usize);
+        self.handle_event(entry.lpCompletionKey, |handle, manager| handle.handle(manager, completion).unwrap_or(false));
+    }
+
+    /// Closes all handlers and waits for the operations that are still pending.
+    ///
+    /// If the port fails here, the packets that are still pending are lost.
+    pub fn close(&mut self) {
+        let mut entries = mem::take(&mut self.array.entries);
+        self.close_sockets();
+        while !self.array.requests.is_empty() {
+            let count = match self.port.poll(&mut entries, u32::MAX) {
+                Ok(count) => count,
+                Err(error) => {
+                    error!(error:% = error; "Encountered error in socket worker");
+                    return;
+                }
+            };
+            for entry in &entries[..count] {
+                if !entry.lpOverlapped.is_null() {
+                    self.array.requests.remove(&(entry.lpOverlapped as usize));
+                }
+            }
+        }
     }
 }
 
@@ -41,11 +152,10 @@ impl DatagramOperations for ScheduledExecutorService {
 mod tests {
     use super::*;
     use crate::handle::socket;
-    use crate::handle::{Completion, SocketHandler};
+    use crate::handle::SocketHandler;
     use crate::utils::concurrent::Dispatcher;
-    use crate::utils::config::PacketConfig;
+    use crate::utils::config::SocketConfig;
     use bytes::BytesMut;
-    use libev::ext::CompletionService;
     use std::net::UdpSocket;
     use std::os::windows::io::{AsSocket, BorrowedSocket};
     use std::sync::Arc;
@@ -84,8 +194,8 @@ mod tests {
         ScheduledExecutorService::new(port, dispatcher, 64)
     }
 
-    fn config() -> PacketConfig {
-        PacketConfig {
+    fn config() -> SocketConfig {
+        SocketConfig {
             address: Some("127.0.0.1:0".parse().unwrap()),
             remote_address: None,
             is_address_shared: false,
@@ -111,7 +221,7 @@ mod tests {
     #[test]
     fn receive() {
         let mut manager = manager();
-        let socket = socket::packet(&config()).unwrap();
+        let socket = socket::datagram(&config()).unwrap();
         let address = socket.local_addr().unwrap();
         let receiver = register(&mut manager, socket, Box::new(|manager, socket| manager.receive_from(socket, 16)));
         let client = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -121,23 +231,23 @@ mod tests {
         let event = on_success(&mut manager, &receiver);
         assert_eq!(event.opcode(), Event::RECEIVE);
         assert_eq!(event.result(), 0);
-        let packet = event.into_packet().unwrap();
-        assert_eq!(&packet.data()[..], b"ping");
-        assert_eq!(packet.socket_address(), client.local_addr().unwrap());
+        let message = event.into_message().unwrap();
+        assert_eq!(&message.data()[..], b"ping");
+        assert_eq!(message.socket_address(), client.local_addr().unwrap());
     }
 
     #[test]
     fn truncate() {
         let mut manager = manager();
-        let socket = socket::packet(&config()).unwrap();
+        let socket = socket::datagram(&config()).unwrap();
         let address = socket.local_addr().unwrap();
         let receiver = register(&mut manager, socket, Box::new(|manager, socket| manager.receive_from(socket, 4)));
         let client = UdpSocket::bind("127.0.0.1:0").unwrap();
 
         client.send_to(b"hello world", address).unwrap();
 
-        let packet = on_success(&mut manager, &receiver).into_packet().unwrap();
-        assert_eq!(&packet.data()[..], b"hell");
+        let message = on_success(&mut manager, &receiver).into_message().unwrap();
+        assert_eq!(&message.data()[..], b"hell");
     }
 
     #[test]
@@ -145,14 +255,14 @@ mod tests {
         let mut manager = manager();
         let client = UdpSocket::bind("127.0.0.1:0").unwrap();
         client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        let socket = socket::packet(&config()).unwrap();
+        let socket = socket::datagram(&config()).unwrap();
         let address = socket.local_addr().unwrap();
         let target = client.local_addr().unwrap();
         let receiver = register(
             &mut manager,
             socket,
             Box::new(move |manager, socket| {
-                manager.send_to(socket, Packet::new(BytesMut::from(&b"pong"[..]), target), false)
+                manager.send_to(socket, Message::new(BytesMut::from(&b"pong"[..]), target), false)
             }),
         );
 
@@ -172,12 +282,12 @@ mod tests {
         let client = UdpSocket::bind("127.0.0.1:0").unwrap();
         client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let target = client.local_addr().unwrap();
-        let socket = socket::packet(&PacketConfig { remote_address: Some(target), ..config() }).unwrap();
+        let socket = socket::datagram(&SocketConfig { remote_address: Some(target), ..config() }).unwrap();
         let receiver = register(
             &mut manager,
             socket,
             Box::new(move |manager, socket| {
-                manager.send_to(socket, Packet::new(BytesMut::from(&b"pong"[..]), target), true)
+                manager.send_to(socket, Message::new(BytesMut::from(&b"pong"[..]), target), true)
             }),
         );
 
@@ -191,7 +301,7 @@ mod tests {
     #[test]
     fn close() {
         let mut manager = manager();
-        let socket = socket::packet(&config()).unwrap();
+        let socket = socket::datagram(&config()).unwrap();
         let _receiver = register(&mut manager, socket, Box::new(|manager, socket| manager.receive_from(socket, 16)));
         assert_eq!(manager.pending(), 1);
 

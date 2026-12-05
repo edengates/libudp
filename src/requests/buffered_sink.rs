@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 Ada Morgan, John Regan and the libev contributors
+ * Copyright 2026 Ada Morgan, John Regan and the libudp contributors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -16,63 +16,105 @@
 
 use crate::entities::channel::concrete::ThreadChannel;
 use crate::entities::channel::middleman::DatagramChannel;
-use crate::{Packet, PacketManager};
-use crate::requests::Sink;
-use crate::utils::{EventManager, EventQueue};
+use crate::requests::{Command, Parent};
 use crate::utils::Buffer;
+use crate::utils::{EventManager, EventQueue};
+use crate::{Message, SocketManager};
+use futures_sink::Sink;
 use std::any::Any;
 use std::cell::RefCell;
 use std::io;
+use std::pin::Pin;
 use std::rc::Rc;
+use std::task::{Context, Poll};
 
 pub struct BufferedSink {
-    packet_manager: PacketManager,
+    socket_manager: SocketManager,
     buffer: Rc<RefCell<Buffer>>,
-    thread_channel: ThreadChannel<Packet, Packet>,
+    thread_channel: ThreadChannel<Message, Message>,
     events: EventQueue,
+    parent: Parent<Message>,
 }
 
 impl BufferedSink {
     pub(crate) fn new(
-        packet_manager: &PacketManager,
+        socket_manager: &SocketManager,
         buffer: &Rc<RefCell<Buffer>>,
-        thread_channel: &ThreadChannel<Packet, Packet>,
+        thread_channel: &ThreadChannel<Message, Message>,
         events: &EventQueue,
     ) -> Rc<Self> {
+        let socket = SocketSink {
+            socket_manager: socket_manager.clone(),
+            buffer: Rc::clone(buffer),
+        };
         Rc::new(Self {
-            packet_manager: packet_manager.clone(),
+            socket_manager: socket_manager.clone(),
             buffer: Rc::clone(buffer),
             thread_channel: thread_channel.at_position(0),
             events: Rc::clone(events),
+            parent: Rc::new(RefCell::new(socket)),
         })
     }
 }
 
-impl Sink<Packet> for BufferedSink {
-    fn write(&self, packet: Packet) -> io::Result<()> {
+/// Writes the messages of the first listener to the socket. The socket ignores the events.
+struct SocketSink {
+    socket_manager: SocketManager,
+    buffer: Rc<RefCell<Buffer>>,
+}
+
+impl SocketSink {
+    fn write(&self, message: Message) -> io::Result<()> {
         self.buffer
             .borrow_mut()
-            .write(packet, self.packet_manager.threshold(), self.packet_manager.large_threshold())
+            .write(message, self.socket_manager.threshold(), self.socket_manager.large_threshold())
+    }
+}
+
+impl Sink<Command<Message>> for SocketSink {
+    type Error = io::Error;
+
+    fn poll_ready(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
     }
 
-    fn flush(&self) {
-        self.buffer.borrow_mut().emit();
+    fn start_send(self: Pin<&mut Self>, command: Command<Message>) -> io::Result<()> {
+        match command {
+            Command::Write(message, None) => self.write(message),
+            Command::Write(message, Some(completion)) => {
+                completion.complete(self.write(message));
+                Ok(())
+            }
+            Command::Flush => {
+                self.buffer.borrow_mut().emit();
+                Ok(())
+            }
+            Command::Close => {
+                self.buffer.borrow_mut().close();
+                Ok(())
+            }
+            Command::Event(_) => Ok(()),
+        }
     }
 
-    fn close(&self) {
-        self.buffer.borrow_mut().close();
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_close(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
     }
 }
 
 impl EventManager for Rc<BufferedSink> {
-    type Output = Packet;
+    type Output = Message;
 
     fn events(&self) -> &EventQueue {
         &self.events
     }
 
-    fn channel(&self) -> Rc<dyn Sink<Packet>> {
-        Rc::clone(self) as Rc<dyn Sink<Packet>>
+    fn channel(&self) -> Parent<Message> {
+        Rc::clone(&self.parent)
     }
 
     fn position(&self) -> usize {
@@ -81,7 +123,7 @@ impl EventManager for Rc<BufferedSink> {
 
     fn channels(&self, channels: &mut Vec<Box<dyn Any>>) {
         channels.push(Box::new(DatagramChannel::new(
-            self.packet_manager.clone(),
+            self.socket_manager.clone(),
             Rc::clone(&self.buffer),
             self.thread_channel.clone(),
             Rc::clone(&self.events),

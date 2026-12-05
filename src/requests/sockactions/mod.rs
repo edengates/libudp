@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 Ada Morgan, John Regan and the libev contributors
+ * Copyright 2026 Ada Morgan, John Regan and the libudp contributors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -14,8 +14,12 @@
  * limitations under the License.
  */
 
-pub use libev::requests::sockactions::{SocketAction, operator};
-mod packet_create_action;
-pub use packet_create_action::PacketCreateAction;
-mod thread_packet_create_action;
-pub use thread_packet_create_action::ThreadPacketCreateAction;
+//! The [`SocketAction`] trait and its extensions that can be used to operate on a specific case before executing the
+//! request.
+mod socket_action;
+pub use socket_action::SocketAction;
+pub mod operator;
+mod message_create_action;
+pub use message_create_action::MessageCreateAction;
+mod thread_message_create_action;
+pub use thread_message_create_action::ThreadMessageCreateAction;

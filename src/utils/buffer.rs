@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 Ada Morgan, John Regan and the libev contributors
+ * Copyright 2026 Ada Morgan, John Regan and the libudp contributors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -14,35 +14,38 @@
  * limitations under the License.
  */
 
-use crate::Packet;
+use crate::Message;
 use std::{io, mem};
 
 #[derive(Default)]
 pub struct Buffer {
-    queued: Vec<Packet>,
-    ready: Vec<Packet>,
+    queued: Vec<Message>,
+    ready: Vec<Message>,
     closed: bool,
     size: usize,
     slowmode: bool,
+    slowmode_changed: bool,
     deafened: bool,
 }
 
 impl Buffer {
     fn update(&mut self, threshold: usize, large_threshold: usize) {
-        self.slowmode = if self.slowmode {
+        let slowmode = if self.slowmode {
             self.size >= threshold
         } else {
             self.size > large_threshold
         };
+        self.slowmode_changed |= slowmode != self.slowmode;
+        self.slowmode = slowmode;
     }
 
-    pub fn write(&mut self, packet: Packet, threshold: usize, large_threshold: usize) -> io::Result<()> {
+    pub fn write(&mut self, message: Message, threshold: usize, large_threshold: usize) -> io::Result<()> {
         if self.closed {
             return Err(io::ErrorKind::NotConnected.into());
         }
-        self.size += packet.data().len();
+        self.size += message.data().len();
         self.update(threshold, large_threshold);
-        self.queued.push(packet);
+        self.queued.push(message);
         Ok(())
     }
 
@@ -59,13 +62,17 @@ impl Buffer {
         }
     }
 
-    pub fn read(&mut self, limit: usize) -> Vec<Packet> {
+    pub fn read(&mut self, limit: usize) -> Vec<Message> {
         if self.ready.len() <= limit {
             mem::take(&mut self.ready)
         } else {
             let rest = self.ready.split_off(limit);
             mem::replace(&mut self.ready, rest)
         }
+    }
+
+    pub fn take_slowmode_change(&mut self) -> bool {
+        mem::take(&mut self.slowmode_changed)
     }
 
     pub fn is_slowmode(&self) -> bool {
@@ -94,31 +101,34 @@ mod tests {
     use super::*;
     use bytes::BytesMut;
 
-    fn packet(length: usize) -> Packet {
-        Packet::new(BytesMut::zeroed(length), "127.0.0.1:1".parse().unwrap())
+    fn message(length: usize) -> Message {
+        Message::new(BytesMut::zeroed(length), "127.0.0.1:1".parse().unwrap())
     }
 
     #[test]
     fn slowmode() {
         let mut buffer = Buffer::default();
-        buffer.write(packet(40 * 1024), 32 * 1024, 64 * 1024).unwrap();
+        buffer.write(message(40 * 1024), 32 * 1024, 64 * 1024).unwrap();
         assert!(!buffer.is_slowmode());
-        buffer.write(packet(40 * 1024), 32 * 1024, 64 * 1024).unwrap();
+        buffer.write(message(40 * 1024), 32 * 1024, 64 * 1024).unwrap();
         assert!(buffer.is_slowmode());
+        assert!(buffer.take_slowmode_change());
 
         buffer.skip(40 * 1024, 32 * 1024, 64 * 1024);
         assert!(buffer.is_slowmode());
+        assert!(!buffer.take_slowmode_change());
 
         buffer.skip(10 * 1024, 32 * 1024, 64 * 1024);
         assert!(!buffer.is_slowmode());
+        assert!(buffer.take_slowmode_change());
     }
 
     #[test]
     fn read() {
         let mut buffer = Buffer::default();
-        buffer.write(packet(1), 32 * 1024, 64 * 1024).unwrap();
-        buffer.write(packet(2), 32 * 1024, 64 * 1024).unwrap();
-        buffer.write(packet(3), 32 * 1024, 64 * 1024).unwrap();
+        buffer.write(message(1), 32 * 1024, 64 * 1024).unwrap();
+        buffer.write(message(2), 32 * 1024, 64 * 1024).unwrap();
+        buffer.write(message(3), 32 * 1024, 64 * 1024).unwrap();
         assert!(buffer.read(usize::MAX).is_empty());
 
         buffer.emit();
@@ -126,6 +136,6 @@ mod tests {
         assert_eq!(buffer.read(2).len(), 1);
 
         buffer.close();
-        assert!(buffer.write(packet(1), 32 * 1024, 64 * 1024).is_err());
+        assert!(buffer.write(message(1), 32 * 1024, 64 * 1024).is_err());
     }
 }

@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 Ada Morgan, John Regan and the libev contributors
+ * Copyright 2026 Ada Morgan, John Regan and the libudp contributors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -14,43 +14,126 @@
  * limitations under the License.
  */
 
-use crate::Packet;
-use crate::handle::uring::Message;
-use crate::utils::concurrent::ScheduledExecutorService;
-use io_uring::{opcode, types};
+use crate::handle;
+use crate::handle::Request;
+use crate::handle::event::Event;
+use crate::handle::uring::{CompletionService, Message, event};
+use crate::utils::concurrent::{DISPATCH, SHUTDOWN, ScheduledExecutorService};
+use io_uring::{cqueue, opcode, squeue, types};
 use std::io;
 use std::os::fd::AsRawFd;
 
-pub(crate) trait DatagramOperations {
-    fn receive_from<S: AsRawFd>(&mut self, socket: &S, capacity: usize) -> io::Result<()>;
-
-    fn send_to<S: AsRawFd>(&mut self, socket: &S, packet: Packet, has_remote: bool) -> io::Result<()>;
+fn user_data(key: usize, opcode: u8) -> u64 {
+    ((key as u64) << 32) | ((opcode as u64) << 16)
 }
 
-impl DatagramOperations for ScheduledExecutorService {
-    fn receive_from<S: AsRawFd>(&mut self, socket: &S, capacity: usize) -> io::Result<()> {
+fn ring(port: &handle::CompletionService) -> io::Result<&CompletionService> {
+    match port {
+        handle::CompletionService::IoUring(port) => Ok(port),
+        handle::CompletionService::Epoll(_) => Err(io::ErrorKind::Unsupported.into()),
+    }
+}
+
+pub(crate) fn run_worker(manager: &mut ScheduledExecutorService, port: &CompletionService) -> io::Result<()> {
+    let mut is_shutdown = false;
+    let data = port.poll(manager.queue.timeout(), |res, flags, user_data| match user_data as usize {
+        DISPATCH => {}
+        SHUTDOWN => is_shutdown = true,
+        _ => complete(manager, res, flags, user_data),
+    });
+    manager.is_shutdown |= is_shutdown;
+    data.map(|_| ())
+}
+
+pub(crate) fn close(manager: &mut ScheduledExecutorService, port: &CompletionService) {
+    if manager.array.response_total > 0 {
+        let sqe = opcode::AsyncCancel2::new(types::CancelBuilder::any().all())
+            .build()
+            .user_data(user_data(DISPATCH, opcode::AsyncCancel2::CODE));
+        if port.enqueue_sqe(sqe).is_err() {
+            return;
+        }
+    }
+    while manager.array.response_total > 0 {
+        let data = port.poll(u32::MAX, |_, _, user_data| {
+            let key = (user_data >> 32) as usize;
+            if key > SHUTDOWN {
+                manager.array.response_total -= 1;
+                manager.array.requests.remove(&user_data);
+            }
+        });
+        if data.is_err() {
+            return;
+        }
+    }
+}
+
+fn complete(manager: &mut ScheduledExecutorService, res: i32, flags: u32, user_data: u64) {
+    let key = (user_data >> 32) as usize;
+    let opcode = (user_data >> 16) as u8;
+    if key <= SHUTDOWN {
+        return;
+    }
+    let more = cqueue::more(flags);
+    if !more {
+        manager.array.response_total -= 1;
+    }
+    let request = manager.array.requests.remove(&user_data);
+    let event = event::Event::new(opcode, res, None, more).with_request(request);
+    manager.handle_event(key, |handle, manager| matches!(handle.handle(manager, Ok(Event::IoUring(event))), Ok(true)));
+}
+
+impl ScheduledExecutorService {
+    pub(crate) fn receive_from<S: AsRawFd>(&mut self, socket: &S, capacity: usize) -> io::Result<()> {
         let mut message = Message::receive(capacity);
         let recv = opcode::RecvMsg::new(types::Fd(socket.as_raw_fd()), message.header());
         self.submit_request(recv.build(), opcode::RecvMsg::CODE, message)
     }
 
-    fn send_to<S: AsRawFd>(&mut self, socket: &S, packet: Packet, has_remote: bool) -> io::Result<()> {
+    pub(crate) fn send_to<S: AsRawFd>(&mut self, socket: &S, packet: crate::Message, has_remote: bool) -> io::Result<()> {
         let mut message = Message::send(packet, has_remote);
         let send = opcode::SendMsg::new(types::Fd(socket.as_raw_fd()), message.header());
         self.submit_request(send.build(), opcode::SendMsg::CODE, message)
+    }
+
+    /// Queues the `entry` for the handler that is being handled.
+    ///
+    /// The `opcode` is the code of the operation of the `entry`. The request is kept until the operation has completed,
+    /// then it is passed to the handler with the event, see [`Event::into_request`](crate::handle::event::Event).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Unsupported`](io::ErrorKind::Unsupported) if this executor uses epoll, or the error of the queue.
+    pub fn submit_request(&mut self, entry: squeue::Entry, opcode: u8, request: Box<dyn Request>) -> io::Result<()> {
+        let port = ring(&self.port)?;
+        let user_data = user_data(self.socket_id, opcode) | self.array.next_slot() as u64;
+        port.enqueue_sqe(entry.user_data(user_data))?;
+        self.array.requests.insert(user_data, request);
+        self.array.response_total += 1;
+        Ok(())
+    }
+
+    /// Cancels all pending operations on `socket`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Unsupported`](io::ErrorKind::Unsupported) if this executor uses epoll, or the error of the queue.
+    pub fn cancel<S: AsRawFd>(&mut self, socket: &S) -> io::Result<()> {
+        let port = ring(&self.port)?;
+        let cancel = opcode::AsyncCancel2::new(types::CancelBuilder::fd(types::Fd(socket.as_raw_fd())).all());
+        port.enqueue_sqe(cancel.build().user_data(user_data(DISPATCH, opcode::AsyncCancel2::CODE)))?;
+        port.submit().map(|_| ())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::handle::event::Event;
     use crate::handle::socket;
     use crate::handle::{Completion, SocketHandler};
     use crate::utils::concurrent::Dispatcher;
-    use crate::utils::config::PacketConfig;
+    use crate::utils::config::SocketConfig;
     use bytes::BytesMut;
-    use libev::ext::CompletionService;
     use std::net::UdpSocket;
     use std::os::fd::{AsFd, BorrowedFd};
     use std::sync::Arc;
@@ -94,8 +177,8 @@ mod tests {
         ScheduledExecutorService::new(port, dispatcher, 64)
     }
 
-    fn config() -> PacketConfig {
-        PacketConfig {
+    fn config() -> SocketConfig {
+        SocketConfig {
             address: Some("127.0.0.1:0".parse().unwrap()),
             remote_address: None,
             is_address_shared: false,
@@ -121,7 +204,7 @@ mod tests {
     #[test]
     fn receive() {
         let mut manager = manager();
-        let socket = socket::packet(&config()).unwrap();
+        let socket = socket::datagram(&config()).unwrap();
         let address = socket.local_addr().unwrap();
         let receiver = register(&mut manager, socket, Box::new(|manager, socket| manager.receive_from(socket, 16)));
         let client = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -139,7 +222,7 @@ mod tests {
     #[test]
     fn truncate() {
         let mut manager = manager();
-        let socket = socket::packet(&config()).unwrap();
+        let socket = socket::datagram(&config()).unwrap();
         let address = socket.local_addr().unwrap();
         let receiver = register(&mut manager, socket, Box::new(|manager, socket| manager.receive_from(socket, 4)));
         let client = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -156,14 +239,14 @@ mod tests {
         let mut manager = manager();
         let client = UdpSocket::bind("127.0.0.1:0").unwrap();
         client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        let socket = socket::packet(&config()).unwrap();
+        let socket = socket::datagram(&config()).unwrap();
         let address = socket.local_addr().unwrap();
         let target = client.local_addr().unwrap();
         let receiver = register(
             &mut manager,
             socket,
             Box::new(move |manager, socket| {
-                manager.send_to(socket, Packet::new(BytesMut::from(&b"pong"[..]), target), false)
+                manager.send_to(socket, crate::Message::new(BytesMut::from(&b"pong"[..]), target), false)
             }),
         );
 
@@ -184,12 +267,12 @@ mod tests {
         let client = UdpSocket::bind("127.0.0.1:0").unwrap();
         client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let target = client.local_addr().unwrap();
-        let socket = socket::packet(&PacketConfig { remote_address: Some(target), ..config() }).unwrap();
+        let socket = socket::datagram(&SocketConfig { remote_address: Some(target), ..config() }).unwrap();
         let receiver = register(
             &mut manager,
             socket,
             Box::new(move |manager, socket| {
-                manager.send_to(socket, Packet::new(BytesMut::from(&b"pong"[..]), target), true)
+                manager.send_to(socket, crate::Message::new(BytesMut::from(&b"pong"[..]), target), true)
             }),
         );
 
@@ -203,7 +286,7 @@ mod tests {
     #[test]
     fn close() {
         let mut manager = manager();
-        let socket = socket::packet(&config()).unwrap();
+        let socket = socket::datagram(&config()).unwrap();
         let _receiver = register(&mut manager, socket, Box::new(|manager, socket| manager.receive_from(socket, 16)));
         assert_eq!(manager.pending(), 1);
 

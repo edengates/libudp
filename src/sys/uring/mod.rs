@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 Ada Morgan, John Regan and the libev contributors
+ * Copyright 2026 Ada Morgan, John Regan and the libudp contributors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -14,9 +14,12 @@
  * limitations under the License.
  */
 
+pub(crate) mod event;
+mod completion_service;
+pub use completion_service::CompletionService;
 mod scheduled_executor_service;
-pub(crate) use scheduled_executor_service::DatagramOperations;
+pub(crate) use scheduled_executor_service::{close, run_worker};
 mod message;
 pub use message::Message;
-mod packet_socket_channel;
-pub use packet_socket_channel::DatagramSocketChannel;
+mod datagram_socket_channel;
+pub use datagram_socket_channel::DatagramSocketChannel;
