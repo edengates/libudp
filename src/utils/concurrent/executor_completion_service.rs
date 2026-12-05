@@ -637,7 +637,8 @@ mod tests {
         let mut received = [0; 4];
         client.send_to(b"ping", address).unwrap();
         client.recv_from(&mut received).unwrap();
-        drop(executor);
+        executor.shutdown_now().unwrap();
+        assert!(executor.await_shutdown(Duration::from_secs(5)));
 
         assert!(UdpSocket::bind(address).is_ok());
     }
