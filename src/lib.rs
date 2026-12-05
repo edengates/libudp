@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 Ada Morgan, John Regan and the libev contributors
+ * Copyright 2026 Ada Morgan, John Regan and the libudp contributors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -14,10 +14,12 @@
  * limitations under the License.
  */
 
-//! An asynchronous event-driven UDP application framework for rapid development of maintainable high performance
-//! protocol servers & clients.
+//! This open source library is intended for implementing UDP sockets in Rust using the native I/O APIs of each
+//! operating system. It provides event based functionality to implement protocols of any kind, allowing for effective
+//! and scalable applications.
 //!
-//! You can use [`DefaultPacketManagerBuilder`] to create a [`PacketManager`] instance.
+//! You can use [`DefaultSocketManagerBuilder`] to create a [`SocketManager`] instance.
+//! Each [`SocketManager`] instance manages a socket and its channel to receive [events].
 pub mod entities;
 pub mod events;
 pub mod handle;
@@ -25,11 +27,9 @@ pub mod hooks;
 pub mod requests;
 pub mod utils;
 
-mod packet;
-pub use packet::Packet;
-pub use entities::channel::middleman::DatagramChannel;
-pub use requests::sockactions::PacketCreateAction;
-pub(crate) mod packet_manager;
-pub use packet_manager::PacketManager;
-mod default_packet_manager_builder;
-pub use default_packet_manager_builder::DefaultPacketManagerBuilder;
+mod message;
+pub use message::Message;
+mod default_socket_manager_builder;
+pub use default_socket_manager_builder::DefaultSocketManagerBuilder;
+mod socket_manager;
+pub use socket_manager::SocketManager;

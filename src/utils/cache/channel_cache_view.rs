@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 Ada Morgan, John Regan and the libev contributors
+ * Copyright 2026 Ada Morgan, John Regan and the libudp contributors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -19,7 +19,7 @@ use rustc_hash::FxHashMap;
 use std::any::Any;
 use std::sync::{PoisonError, RwLock, RwLockReadGuard};
 
-/// Read-only view on internal libev cache of channels.
+/// Read-only view on internal libudp cache of channels.
 ///
 /// This can be useful to check information such as size without creating an immutable snapshot first.
 ///

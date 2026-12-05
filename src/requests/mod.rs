@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 Ada Morgan, John Regan and the libev contributors
+ * Copyright 2026 Ada Morgan, John Regan and the libudp contributors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -17,5 +17,8 @@
 //! Interactions between the listeners of a channel, such as the requests to write, send or close it.
 pub mod sockactions;
 mod buffered_sink;
-pub use libev::requests::Sink;
+mod command;
+mod write_completion;
+pub use write_completion::WriteCompletion;
 pub(crate) use buffered_sink::BufferedSink;
+pub(crate) use command::{Command, CommandQueue, Parent, send};

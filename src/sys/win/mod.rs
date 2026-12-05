@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 Ada Morgan, John Regan and the libev contributors
+ * Copyright 2026 Ada Morgan, John Regan and the libudp contributors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -14,24 +14,86 @@
  * limitations under the License.
  */
 
-use crate::PacketManager;
+use crate::SocketManager;
 use crate::utils::concurrent::ExecutorCompletionService;
 use std::io;
 use std::net::UdpSocket;
-pub(crate) use std::os::windows::io::BorrowedSocket;
+pub use std::os::windows::io::BorrowedSocket;
 use std::sync::mpsc::Receiver;
+use windows_sys::Win32::System::Threading::{
+    GetCurrentThread, SetThreadInformation, THREAD_POWER_THROTTLING_CURRENT_VERSION,
+    THREAD_POWER_THROTTLING_EXECUTION_SPEED, THREAD_POWER_THROTTLING_STATE, ThreadPowerThrottling,
+};
+
+/// Asks Windows to run the current thread at full speed, unless `is_power_suppressed_enabled` allows to suppress the
+/// power of the thread.
+pub fn set_power_suppressed(is_power_suppressed_enabled: bool) {
+    let state = THREAD_POWER_THROTTLING_STATE {
+        Version: THREAD_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: if is_power_suppressed_enabled { 0 } else { THREAD_POWER_THROTTLING_EXECUTION_SPEED },
+        StateMask: 0,
+    };
+    // SAFETY: The handle is the pseudo handle of the current thread, and the state is valid for the size that is
+    // given.
+    unsafe {
+        SetThreadInformation(
+            GetCurrentThread(),
+            ThreadPowerThrottling,
+            (&raw const state).cast(),
+            size_of::<THREAD_POWER_THROTTLING_STATE>() as u32,
+        );
+    }
+}
 
 pub(crate) mod socket;
-pub(crate) mod event;
+pub mod event;
+mod completion;
+pub use completion::Completion;
+mod completion_service;
+pub use completion_service::CompletionService;
 mod scheduled_executor_service;
-pub(crate) use scheduled_executor_service::DatagramOperations;
-mod packet_socket_channel;
-pub use packet_socket_channel::DatagramSocketChannel;
+pub use scheduled_executor_service::EventArray;
+mod datagram_socket_channel;
+pub use datagram_socket_channel::DatagramSocketChannel;
 
-pub(crate) fn register_packet(
+pub(crate) fn bind(
     pool: &ExecutorCompletionService,
     socket: UdpSocket,
-    packet_manager: PacketManager,
+    socket_manager: SocketManager,
 ) -> Receiver<io::Result<()>> {
-    pool.register(move || Box::new(DatagramSocketChannel::new(socket, packet_manager)))
+    pool.register(move || Box::new(DatagramSocketChannel::new(socket, socket_manager)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::System::Threading::GetThreadInformation;
+
+    fn control_mask() -> u32 {
+        let mut state = THREAD_POWER_THROTTLING_STATE {
+            Version: THREAD_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: 0,
+            StateMask: 0,
+        };
+        // SAFETY: The handle is the pseudo handle of the current thread, and the state is valid to write for the size
+        // that is given.
+        let data = unsafe {
+            GetThreadInformation(
+                GetCurrentThread(),
+                ThreadPowerThrottling,
+                (&raw mut state).cast(),
+                size_of::<THREAD_POWER_THROTTLING_STATE>() as u32,
+            )
+        };
+        assert_ne!(data, 0);
+        state.ControlMask
+    }
+
+    #[test]
+    fn set_power_suppressed() {
+        super::set_power_suppressed(false);
+        assert_eq!(control_mask(), THREAD_POWER_THROTTLING_EXECUTION_SPEED);
+        super::set_power_suppressed(true);
+        assert_eq!(control_mask(), 0);
+    }
 }

@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 Ada Morgan, John Regan and the libev contributors
+ * Copyright 2026 Ada Morgan, John Regan and the libudp contributors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-use crate::utils::config::PacketConfig;
+use crate::utils::config::SocketConfig;
 use socket2::{Domain, SockAddr, Socket, Type};
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
@@ -24,7 +24,7 @@ use windows_sys::Win32::Networking::WinSock::{
     SIO_UDP_CONNRESET, SOCKET, SOCKET_ERROR, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, WSAGetLastError, WSAIoctl, setsockopt,
 };
 
-pub(crate) fn packet(config: &PacketConfig) -> io::Result<UdpSocket> {
+pub(crate) fn datagram(config: &SocketConfig) -> io::Result<UdpSocket> {
     let address = config.local_address().unwrap_or_else(|| match config.remote_address() {
         Some(SocketAddr::V6(_)) => SocketAddr::new(Ipv6Addr::UNSPECIFIED.into(), 0),
         _ => SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), 0),
@@ -98,8 +98,8 @@ mod tests {
     use socket2::SockRef;
     use std::time::Duration;
 
-    fn packet_config() -> PacketConfig {
-        PacketConfig {
+    fn datagram_config() -> SocketConfig {
+        SocketConfig {
             address: Some("127.0.0.1:0".parse().unwrap()),
             remote_address: None,
             is_address_shared: false,
@@ -112,38 +112,38 @@ mod tests {
     }
 
     #[test]
-    fn packet() {
+    fn datagram() {
         let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
-        let config = PacketConfig {
+        let config = SocketConfig {
             remote_address: Some(peer.local_addr().unwrap()),
             is_broadcast_enabled: true,
             receive_buffer_size: Some(65536),
             send_buffer_size: Some(32768),
-            ..packet_config()
+            ..datagram_config()
         };
-        let socket = super::packet(&config).unwrap();
+        let socket = super::datagram(&config).unwrap();
         assert_eq!(socket.peer_addr().unwrap(), peer.local_addr().unwrap());
         assert!(socket.broadcast().unwrap());
         assert!(SockRef::from(&socket).recv_buffer_size().unwrap() >= 65536);
         assert!(SockRef::from(&socket).send_buffer_size().unwrap() >= 32768);
 
-        let exclusive = PacketConfig {
+        let exclusive = SocketConfig {
             address: Some(socket.local_addr().unwrap()),
             remote_address: None,
             ..config
         };
-        assert!(super::packet(&exclusive).is_err());
-        assert!(super::packet(&PacketConfig { is_address_shared: true, ..exclusive }).is_err());
+        assert!(super::datagram(&exclusive).is_err());
+        assert!(super::datagram(&SocketConfig { is_address_shared: true, ..exclusive }).is_err());
     }
 
     #[test]
     fn shared() {
-        let first = super::packet(&PacketConfig { is_address_shared: true, ..packet_config() }).unwrap();
-        let shared = PacketConfig {
+        let first = super::datagram(&SocketConfig { is_address_shared: true, ..datagram_config() }).unwrap();
+        let shared = SocketConfig {
             address: Some(first.local_addr().unwrap()),
             is_address_shared: true,
-            ..packet_config()
+            ..datagram_config()
         };
-        assert!(super::packet(&shared).is_ok());
+        assert!(super::datagram(&shared).is_ok());
     }
 }

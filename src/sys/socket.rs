@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 Ada Morgan, John Regan and the libev contributors
+ * Copyright 2026 Ada Morgan, John Regan and the libudp contributors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-use crate::utils::config::PacketConfig;
+use crate::utils::config::SocketConfig;
 use bytes::BytesMut;
 use rustix::io::Errno;
 use socket2::{Domain, SockAddr, SockRef, Socket, Type};
@@ -32,7 +32,7 @@ fn new_socket(domain: Domain, kind: Type) -> io::Result<Socket> {
     Socket::new(domain, kind.nonblocking(), None)
 }
 
-pub(crate) fn packet(config: &PacketConfig) -> io::Result<UdpSocket> {
+pub(crate) fn datagram(config: &SocketConfig) -> io::Result<UdpSocket> {
     let address = config.local_address().unwrap_or_else(|| match config.remote_address() {
         Some(SocketAddr::V6(_)) => SocketAddr::new(Ipv6Addr::UNSPECIFIED.into(), 0),
         _ => SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), 0),
@@ -98,8 +98,8 @@ mod tests {
         assert_eq!(poll(&mut [PollFd::new(fd, events)], Some(&timeout)).unwrap(), 1);
     }
 
-    fn packet_config() -> PacketConfig {
-        PacketConfig {
+    fn datagram_config() -> SocketConfig {
+        SocketConfig {
             address: Some("127.0.0.1:0".parse().unwrap()),
             remote_address: None,
             is_address_shared: false,
@@ -112,35 +112,35 @@ mod tests {
     }
 
     #[test]
-    fn packet() {
+    fn datagram() {
         let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
-        let config = PacketConfig {
+        let config = SocketConfig {
             remote_address: Some(peer.local_addr().unwrap()),
             is_address_shared: true,
             is_broadcast_enabled: true,
             receive_buffer_size: Some(65536),
             send_buffer_size: Some(32768),
-            ..packet_config()
+            ..datagram_config()
         };
-        let socket = super::packet(&config).unwrap();
+        let socket = super::datagram(&config).unwrap();
         assert_eq!(socket.peer_addr().unwrap(), peer.local_addr().unwrap());
         assert!(socket.broadcast().unwrap());
         assert!(SockRef::from(&socket).recv_buffer_size().unwrap() >= 65536);
         assert!(SockRef::from(&socket).send_buffer_size().unwrap() >= 32768);
         assert_eq!(socket.recv(&mut [0; 1]).unwrap_err().kind(), io::ErrorKind::WouldBlock);
 
-        let shared = PacketConfig {
+        let shared = SocketConfig {
             address: Some(socket.local_addr().unwrap()),
             remote_address: None,
             ..config
         };
-        assert!(super::packet(&shared).is_ok());
-        assert!(super::packet(&PacketConfig { is_address_shared: false, ..shared }).is_err());
+        assert!(super::datagram(&shared).is_ok());
+        assert!(super::datagram(&SocketConfig { is_address_shared: false, ..shared }).is_err());
     }
 
     #[test]
     fn receive_from() {
-        let server = super::packet(&packet_config()).unwrap();
+        let server = super::datagram(&datagram_config()).unwrap();
         assert_eq!(
             super::receive_from(&server, &mut BytesMut::with_capacity(4), 4).unwrap_err().kind(),
             io::ErrorKind::WouldBlock
@@ -158,7 +158,7 @@ mod tests {
 
     #[test]
     fn receive_limit() {
-        let server = super::packet(&packet_config()).unwrap();
+        let server = super::datagram(&datagram_config()).unwrap();
         let client = UdpSocket::bind("127.0.0.1:0").unwrap();
         client.send_to(b"hello world", server.local_addr().unwrap()).unwrap();
         await_ready(&server, PollFlags::IN);

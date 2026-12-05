@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 Ada Morgan, John Regan and the libev contributors
+ * Copyright 2026 Ada Morgan, John Regan and the libudp contributors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -15,5 +15,5 @@
  */
 
 //! Abstractions for higher-level features in socket channels, such as sending messages.
-mod packet_channel;
-pub use packet_channel::DatagramChannel;
+mod datagram_channel;
+pub use datagram_channel::DatagramChannel;

@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 Ada Morgan, John Regan and the libev contributors
+ * Copyright 2026 Ada Morgan, John Regan and the libudp contributors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -14,17 +14,27 @@
  * limitations under the License.
  */
 
-use crate::entities::channel::mixin::middleman::PacketChannelMixin;
-use crate::requests::Sink;
-use crate::events::Event;
+use crate::entities::channel::concrete::ThreadChannel;
+use crate::entities::channel::mixin::middleman::DatagramChannelMixin;
+use crate::events::GenericEvent;
+use crate::requests::Parent;
+use crate::utils::Buffer;
+use crate::{Message, SocketManager};
 use futures_core::future::LocalBoxFuture;
 use std::any::Any;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::io;
 use std::rc::Rc;
+use std::sync::Arc;
 
-pub type EventQueue = Rc<RefCell<VecDeque<Box<dyn Event>>>>;
+pub type EventQueue = Rc<RefCell<VecDeque<(usize, Box<dyn GenericEvent>)>>>;
+
+pub type EventManagerProvider = Arc<
+    dyn Fn(&SocketManager, &Rc<RefCell<Buffer>>, &ThreadChannel<Message, Message>, &EventQueue) -> Rc<dyn EventManagerProxy>
+        + Send
+        + Sync,
+>;
 
 /// An interface for libudp's event manager system.
 #[allow(async_fn_in_trait)]
@@ -33,7 +43,7 @@ pub trait EventManager: 'static {
 
     fn events(&self) -> &EventQueue;
 
-    fn channel(&self) -> Rc<dyn Sink<Self::Output>>;
+    fn channel(&self) -> Parent<Self::Output>;
 
     fn position(&self) -> usize;
 
@@ -51,7 +61,7 @@ pub trait EventManagerProxy {
 
     fn thread_channel(&self) -> Box<dyn Any + Send + Sync>;
 
-    fn handle(self: Rc<Self>, channel: Rc<PacketChannelMixin>) -> LocalBoxFuture<'static, ()>;
+    fn handle(self: Rc<Self>, channel: Rc<DatagramChannelMixin>) -> LocalBoxFuture<'static, ()>;
 }
 
 impl<P: EventManager> EventManagerProxy for RefCell<P> {
@@ -66,7 +76,7 @@ impl<P: EventManager> EventManagerProxy for RefCell<P> {
     }
 
     #[allow(clippy::await_holding_refcell_ref)]
-    fn handle(self: Rc<Self>, channel: Rc<PacketChannelMixin>) -> LocalBoxFuture<'static, ()> {
+    fn handle(self: Rc<Self>, channel: Rc<DatagramChannelMixin>) -> LocalBoxFuture<'static, ()> {
         Box::pin(async move {
             let mut data = Ok(true);
             while let Ok(true) = data {
@@ -79,18 +89,5 @@ impl<P: EventManager> EventManagerProxy for RefCell<P> {
             }
             channel.connect(false);
         })
-    }
-}
-
-pub(crate) fn cast<A: Any, B: Any>(value: A) -> Option<B> {
-    (&mut Some(value) as &mut dyn Any).downcast_mut::<Option<B>>().and_then(Option::take)
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn cast() {
-        assert_eq!(super::cast::<u32, u32>(7), Some(7));
-        assert_eq!(super::cast::<u32, String>(7), None);
     }
 }

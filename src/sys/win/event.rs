@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 Ada Morgan, John Regan and the libev contributors
+ * Copyright 2026 Ada Morgan, John Regan and the libudp contributors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -14,9 +14,10 @@
  * limitations under the License.
  */
 
-use crate::Packet;
+//! The completed operations of sockets reported by the I/O completion port.
+use crate::Message;
 use bytes::{BufMut, BytesMut};
-use libev::ext::{Completion, Request};
+use crate::handle::{Completion, Request};
 use socket2::{SockAddr, SockAddrStorage};
 use std::any::Any;
 use std::io;
@@ -49,7 +50,7 @@ impl Event {
         event
     }
 
-    pub(crate) fn send(packet: Packet, has_remote: bool) -> Box<Self> {
+    pub(crate) fn send(packet: Message, has_remote: bool) -> Box<Self> {
         let address = SockAddr::from(packet.socket_address());
         let mut event = Self::new(packet.into_content(), Event::SEND);
         if !has_remote {
@@ -89,10 +90,10 @@ impl Event {
         self.content.len()
     }
 
-    pub(crate) fn into_packet(self: Box<Self>) -> Option<Packet> {
+    pub(crate) fn into_message(self: Box<Self>) -> Option<Message> {
         let event = *self;
         let address = unsafe { SockAddr::new(event.address, event.address_length) }.as_socket()?;
-        Some(Packet::new(event.content, address))
+        Some(Message::new(event.content, address))
     }
 
     pub(crate) fn start(&mut self, socket: SOCKET) -> i32 {

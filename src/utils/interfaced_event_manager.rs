@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 Ada Morgan, John Regan and the libev contributors
+ * Copyright 2026 Ada Morgan, John Regan and the libudp contributors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -14,38 +14,44 @@
  * limitations under the License.
  */
 
-use crate::entities::channel::middleman::DatagramChannel;
 use crate::entities::channel::concrete::ThreadChannel;
-use crate::hooks::PacketListener;
-use crate::requests::Sink;
-use crate::{Packet, PacketManager};
-use crate::utils::{EventManager, EventQueue};
+use crate::entities::channel::middleman::DatagramChannel;
+use crate::events::channel::update::ChannelUpdateSlowmodeEvent;
+use crate::events::channel::{ChannelDisconnectEvent, ChannelReadyEvent, ChannelTimeoutEvent};
+use crate::events::message::MessageReceivedEvent;
+use crate::events::{GenericEvent, Sealed};
+use crate::hooks::ListenerAdapter;
+use crate::requests::{Command, CommandQueue, Parent};
 use crate::utils::Buffer;
+use crate::utils::{EventManager, EventQueue};
+use crate::{Message, SocketManager};
 use std::any::Any;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::io;
+use std::marker::PhantomData;
 use std::rc::Rc;
 
-pub struct InterfacedEventManager<P: EventManager, L, O> {
+pub struct InterfacedEventManager<P: EventManager, L, O, E: ?Sized> {
     lower: P,
     listener: L,
     channel: DatagramChannel<O, P::Output>,
     events: EventQueue,
-    outbound: Rc<Outbound<O>>,
+    outbound: Rc<RefCell<CommandQueue<O>>>,
+    marker: PhantomData<fn(Box<E>)>,
 }
 
-impl<P: EventManager, L, O: Any + Send> InterfacedEventManager<P, L, O> {
+impl<P: EventManager, L, O: Any + Send, E: ?Sized> InterfacedEventManager<P, L, O, E> {
     pub(crate) fn new(
         lower: P,
         listener: L,
-        packet_manager: &PacketManager,
+        socket_manager: &SocketManager,
         buffer: &Rc<RefCell<Buffer>>,
-        thread_channel: &ThreadChannel<Packet, Packet>,
+        thread_channel: &ThreadChannel<Message, Message>,
     ) -> Self {
         let events = EventQueue::default();
         let channel = DatagramChannel::new(
-            packet_manager.clone(),
+            socket_manager.clone(),
             Rc::clone(buffer),
             thread_channel.at_position(lower.position() + 1),
             Rc::clone(&events),
@@ -57,33 +63,67 @@ impl<P: EventManager, L, O: Any + Send> InterfacedEventManager<P, L, O> {
             channel,
             events,
             outbound: Rc::default(),
+            marker: PhantomData,
         }
     }
 }
 
-impl<P, L, O> InterfacedEventManager<P, L, O>
+impl<P, L, O, E> InterfacedEventManager<P, L, O, E>
 where
     P: EventManager,
-    L: PacketListener<P::Output, O> + 'static,
+    L: ListenerAdapter<P::Output, O, E> + 'static,
     O: Any + Send,
+    E: ?Sized + Sealed,
 {
+    async fn handle_event(&mut self, (identifier, event): (usize, Box<dyn GenericEvent>)) -> io::Result<()> {
+        match identifier {
+            ChannelReadyEvent::IDENTIFIER => self.listener.on_ready(&mut self.channel).await,
+            MessageReceivedEvent::<P::Output>::IDENTIFIER => {
+                let event = (event as Box<dyn Any>)
+                    .downcast::<MessageReceivedEvent<P::Output>>()
+                    .map_err(|_| io::ErrorKind::InvalidInput)?;
+                self.listener.on_message_received(&mut self.channel, event.message()).await
+            }
+            ChannelDisconnectEvent::IDENTIFIER => self.listener.on_channel_disconnect(&mut self.channel).await,
+            ChannelUpdateSlowmodeEvent::IDENTIFIER => self.listener.on_channel_update_slowmode(&mut self.channel).await,
+            ChannelTimeoutEvent::IDENTIFIER => self.listener.on_channel_timeout(&mut self.channel).await,
+            _ => match E::downcast(event) {
+                Ok(event) => self.listener.on_generic_event(&mut self.channel, event).await,
+                Err(event) => {
+                    self.channel.on_generic_event(event);
+                    Ok(())
+                }
+            },
+        }
+    }
+
     async fn handle_command(&mut self, command: Command<O>) -> io::Result<()> {
         match command {
-            Command::Write(message) => self.listener.write(&mut self.channel, message).await,
+            Command::Write(message, None) => self.listener.write(&mut self.channel, message).await,
+            // The writer asked for the result, so a failed write is reported to it and does not close the channel
+            Command::Write(message, Some(completion)) => {
+                completion.complete(self.listener.write(&mut self.channel, message).await);
+                Ok(())
+            }
             Command::Flush => {
                 self.channel.flush();
                 Ok(())
             }
             Command::Close => self.listener.close(&mut self.channel).await,
+            Command::Event(event) => match E::downcast(event) {
+                Ok(event) => self.listener.handle_event(&mut self.channel, event).await,
+                Err(event) => self.channel.send_event(event),
+            },
         }
     }
 }
 
-impl<P, L, O> EventManager for InterfacedEventManager<P, L, O>
+impl<P, L, O, E> EventManager for InterfacedEventManager<P, L, O, E>
 where
     P: EventManager,
-    L: PacketListener<P::Output, O> + 'static,
+    L: ListenerAdapter<P::Output, O, E> + 'static,
     O: Any + Send,
+    E: ?Sized + Sealed,
 {
     type Output = O;
 
@@ -91,8 +131,8 @@ where
         &self.events
     }
 
-    fn channel(&self) -> Rc<dyn Sink<O>> {
-        Rc::clone(&self.outbound) as Rc<dyn Sink<O>>
+    fn channel(&self) -> Parent<O> {
+        Rc::clone(&self.outbound) as Parent<O>
     }
 
     fn position(&self) -> usize {
@@ -112,9 +152,13 @@ where
         let mut data = self.lower.handle().await?;
         while let Some(event) = pop_front(self.lower.events()) {
             data = true;
-            self.listener.on_event(&mut self.channel, event).await?;
+            self.handle_event(event).await?;
         }
-        while let Some(command) = pop_front(&self.outbound.commands) {
+        loop {
+            let command = self.outbound.borrow_mut().pop_front();
+            let Some(command) = command else {
+                break;
+            };
             data = true;
             self.handle_command(command).await?;
         }
@@ -124,43 +168,10 @@ where
     fn clear(&mut self) {
         self.lower.clear();
         self.events.borrow_mut().clear();
-        self.outbound.commands.borrow_mut().clear();
+        self.outbound.borrow_mut().clear();
     }
 }
 
 fn pop_front<T>(queue: &RefCell<VecDeque<T>>) -> Option<T> {
     queue.borrow_mut().pop_front()
-}
-
-enum Command<T> {
-    Write(T),
-    Flush,
-    Close,
-}
-
-struct Outbound<T> {
-    commands: RefCell<VecDeque<Command<T>>>,
-}
-
-impl<T> Default for Outbound<T> {
-    fn default() -> Self {
-        Self {
-            commands: RefCell::default(),
-        }
-    }
-}
-
-impl<T> Sink<T> for Outbound<T> {
-    fn write(&self, message: T) -> io::Result<()> {
-        self.commands.borrow_mut().push_back(Command::Write(message));
-        Ok(())
-    }
-
-    fn flush(&self) {
-        self.commands.borrow_mut().push_back(Command::Flush);
-    }
-
-    fn close(&self) {
-        self.commands.borrow_mut().push_back(Command::Close);
-    }
 }

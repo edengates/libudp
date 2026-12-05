@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 Ada Morgan, John Regan and the libev contributors
+ * Copyright 2026 Ada Morgan, John Regan and the libudp contributors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-mod packet_config;
-pub use packet_config::PacketConfig;
+mod socket_config;
+pub use socket_config::SocketConfig;
 mod threading_config;
 pub use threading_config::ThreadingConfig;

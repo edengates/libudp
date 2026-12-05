@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 Ada Morgan, John Regan and the libev contributors
+ * Copyright 2026 Ada Morgan, John Regan and the libudp contributors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -14,5 +14,5 @@
  * limitations under the License.
  */
 
-mod packet_channel_mixin;
-pub use packet_channel_mixin::PacketChannelMixin;
+mod datagram_channel_mixin;
+pub use datagram_channel_mixin::DatagramChannelMixin;

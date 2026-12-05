@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 Ada Morgan, John Regan and the libev contributors
+ * Copyright 2026 Ada Morgan, John Regan and the libudp contributors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -15,58 +15,24 @@
  */
 
 use crate::events::GenericEvent;
-use crate::events::channel::{ChannelDisconnectEvent, ChannelReadyEvent, ChannelTimeoutEvent};
 
 pub trait Event: GenericEvent {
     fn identifier(&self) -> usize;
-}
-
-impl Event for Box<dyn GenericEvent> {
-    fn identifier(&self) -> usize {
-        0
-    }
-}
-
-impl Event for ChannelReadyEvent {
-    fn identifier(&self) -> usize {
-        Self::IDENTIFIER
-    }
-}
-
-impl Event for ChannelDisconnectEvent {
-    fn identifier(&self) -> usize {
-        Self::IDENTIFIER
-    }
-}
-
-impl Event for ChannelTimeoutEvent {
-    fn identifier(&self) -> usize {
-        Self::IDENTIFIER
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::events::channel::ChannelReadyEvent;
-    use crate::events::packet::PacketReceivedEvent;
+    use crate::events::message::MessageReceivedEvent;
     use std::any::Any;
-
-    struct CustomEvent;
-
-    impl GenericEvent for CustomEvent {}
 
     #[test]
     fn identifier() {
         assert_eq!(ChannelReadyEvent.identifier(), ChannelReadyEvent::IDENTIFIER);
 
-        let event: Box<dyn Event> = Box::new(PacketReceivedEvent::new(7u32));
-        assert_eq!(event.identifier(), PacketReceivedEvent::IDENTIFIER);
-        assert_eq!((event as Box<dyn Any>).downcast::<PacketReceivedEvent<u32>>().unwrap().packet(), 7);
-
-        let event: Box<dyn Event> = Box::new(Box::new(CustomEvent) as Box<dyn GenericEvent>);
-        assert_eq!(event.identifier(), 0);
-        let event = (event as Box<dyn Any>).downcast::<Box<dyn GenericEvent>>().unwrap();
-        assert!((**event).is::<CustomEvent>());
+        let event: Box<dyn Event> = Box::new(MessageReceivedEvent::new(7u32));
+        assert_eq!(event.identifier(), MessageReceivedEvent::<u32>::IDENTIFIER);
+        assert_eq!((event as Box<dyn Any>).downcast::<MessageReceivedEvent<u32>>().unwrap().message(), 7);
     }
 }

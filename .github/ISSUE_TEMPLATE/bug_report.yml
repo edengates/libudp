@@ -57,14 +57,14 @@ body:
     required: true
 - type: textarea
   attributes:
-    label: "Code for DefaultPacketManagerBuilder used"
+    label: "Code for DefaultSocketManagerBuilder used"
     description: |-
-      Please provide the code used to create your PacketManager instance.
+      Please provide the code used to create your SocketManager instance.
       Make sure to remove or replace any sensitive data.
 
       The provided text will be rendered as Rust code, so you don't have to provide a Code block for it.
     render: rust
-    placeholder: 'let manager = DefaultPacketManagerBuilder::new().add_event_listener(listener).build()?;'
+    placeholder: 'let manager = DefaultSocketManagerBuilder::new().add_event_listener(listener).build()?;'
   validations:
     required: true
 - type: textarea

@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 Ada Morgan, John Regan and the libev contributors
+ * Copyright 2026 Ada Morgan, John Regan and the libudp contributors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -16,8 +16,7 @@
 
 use crate::entities::ISnowflake;
 use crate::entities::channel::middleman::DatagramChannel;
-use crate::requests::sockactions::ThreadPacketCreateAction;
-use crate::Packet;
+use crate::requests::sockactions::ThreadMessageCreateAction;
 use crate::utils::concurrent::{Dispatcher, ScheduledExecutorService};
 use std::io;
 use std::marker::PhantomData;
@@ -27,8 +26,8 @@ use std::sync::{Arc, mpsc};
 ///
 /// Every method runs the same method of the [`DatagramChannel`] on the thread of the channel.
 ///
-/// `N` is the type of packets for the next listener, `P` is the type of packets for the parent channel.
-pub struct ThreadChannel<N = Packet, P = Packet> {
+/// `N` is the type of messages for the next listener, `P` is the type of messages for the parent channel.
+pub struct ThreadChannel<N, P> {
     id: u64,
     position: usize,
     dispatcher: Arc<Dispatcher>,
@@ -59,12 +58,17 @@ impl<N, P> ThreadChannel<N, P> {
     pub(crate) fn at_position<A, B>(&self, position: usize) -> ThreadChannel<A, B> {
         ThreadChannel::new(self.id, position, Arc::clone(&self.dispatcher))
     }
+
+    /// The dispatcher of the thread that runs this channel.
+    pub(crate) fn dispatcher(&self) -> &Dispatcher {
+        &self.dispatcher
+    }
 }
 
 impl<N: 'static, P: Send + 'static> ThreadChannel<N, P> {
-    /// Request to write a packet via this channel from any thread.
+    /// Request to write a message via this channel from any thread.
     ///
-    /// This does not request a flush, call [`flush`] for that. The packet is written on the thread of the channel,
+    /// This does not request a flush, call [`flush`] for that. The message is written on the thread of the channel,
     /// the calling thread waits for the result.
     ///
     /// # Errors
@@ -76,13 +80,13 @@ impl<N: 'static, P: Send + 'static> ThreadChannel<N, P> {
     /// [`NotConnected`]: io::ErrorKind::NotConnected
     /// [`BrokenPipe`]: io::ErrorKind::BrokenPipe
     /// [`Deadlock`]: io::ErrorKind::Deadlock
-    pub fn write(&self, packet: P) -> io::Result<()> {
-        self.submit(move |channel| channel.write(packet))
+    pub fn write(&self, message: P) -> io::Result<()> {
+        self.submit(move |channel| channel.write(message))
     }
 
     /// Whether this channel is in slow mode, from any thread.
     ///
-    /// Slow mode starts when the queue of pending packets is larger than the [`large_threshold`], and ends when it
+    /// Slow mode starts when the queue of pending messages is larger than the [`large_threshold`], and ends when it
     /// is smaller than the [`threshold`] again. The state is read on the thread of the channel, the calling thread
     /// waits for the result.
     ///
@@ -91,8 +95,8 @@ impl<N: 'static, P: Send + 'static> ThreadChannel<N, P> {
     /// Returns [`NotConnected`] if the channel has been closed, [`BrokenPipe`] if the thread of the channel has been
     /// shut down and [`Deadlock`] if called on the thread of the channel.
     ///
-    /// [`large_threshold`]: crate::PacketManager::large_threshold
-    /// [`threshold`]: crate::PacketManager::threshold
+    /// [`large_threshold`]: crate::SocketManager::large_threshold
+    /// [`threshold`]: crate::SocketManager::threshold
     /// [`NotConnected`]: io::ErrorKind::NotConnected
     /// [`BrokenPipe`]: io::ErrorKind::BrokenPipe
     /// [`Deadlock`]: io::ErrorKind::Deadlock
@@ -100,7 +104,7 @@ impl<N: 'static, P: Send + 'static> ThreadChannel<N, P> {
         self.submit(|channel| Ok(channel.is_locked()))
     }
 
-    /// Request to flush all pending packets via this channel from any thread.
+    /// Request to flush all pending messages via this channel from any thread.
     ///
     /// # Errors
     ///
@@ -111,19 +115,19 @@ impl<N: 'static, P: Send + 'static> ThreadChannel<N, P> {
         self.execute(|channel| channel.flush())
     }
 
-    /// Send a packet to this channel from any thread.
+    /// Send a message to this channel from any thread.
     ///
     /// This requires an additional step to complete the execution, for example when you call
-    /// [`ThreadPacketCreateAction::queue`]. The packet is written on the thread of the channel, the calling thread
+    /// [`ThreadMessageCreateAction::queue`]. The message is written on the thread of the channel, the calling thread
     /// waits for the result. Called on the thread of the channel, the execution fails with [`Deadlock`].
     ///
-    /// [`ThreadPacketCreateAction::queue`]: crate::requests::sockactions::SocketAction::queue
+    /// [`ThreadMessageCreateAction::queue`]: crate::requests::sockactions::SocketAction::queue
     /// [`Deadlock`]: io::ErrorKind::Deadlock
-    pub fn send_packet(&self, packet: P) -> ThreadPacketCreateAction<'_, N, P> {
-        ThreadPacketCreateAction::new(self, packet)
+    pub fn send_message(&self, message: P) -> ThreadMessageCreateAction<'_, N, P> {
+        ThreadMessageCreateAction::new(self, message)
     }
 
-    /// Closes this channel from any thread, once all pending packets have been sent.
+    /// Closes this channel from any thread, once all pending messages have been sent.
     ///
     /// # Errors
     ///
@@ -136,7 +140,7 @@ impl<N: 'static, P: Send + 'static> ThreadChannel<N, P> {
 
     /// Sets whether this channel should be deafened, from any thread.
     ///
-    /// When deafened, no more packets are read from the socket until it is undeafened.
+    /// When deafened, no more messages are read from the socket until it is undeafened.
     ///
     /// # Errors
     ///
