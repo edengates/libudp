@@ -85,13 +85,13 @@ fn complete(manager: &mut ScheduledExecutorService, res: i32, flags: u32, user_d
 
 impl ScheduledExecutorService {
     pub(crate) fn receive_from<S: AsRawFd>(&mut self, socket: &S, capacity: usize) -> io::Result<()> {
-        let mut message = Message::receive(capacity);
+        let mut message = Message::receive(self.array.messages.pop(), capacity);
         let recv = opcode::RecvMsg::new(types::Fd(socket.as_raw_fd()), message.header());
         self.submit_request(recv.build(), opcode::RecvMsg::CODE, message)
     }
 
     pub(crate) fn send_to<S: AsRawFd>(&mut self, socket: &S, packet: crate::Message, has_remote: bool) -> io::Result<()> {
-        let mut message = Message::send(packet, has_remote);
+        let mut message = Message::send(self.array.messages.pop(), packet, has_remote);
         let send = opcode::SendMsg::new(types::Fd(socket.as_raw_fd()), message.header());
         self.submit_request(send.build(), opcode::SendMsg::CODE, message)
     }
@@ -253,7 +253,7 @@ mod tests {
         let (opcode, result, message) = on_success(&mut manager, &receiver);
         assert_eq!(opcode, opcode::SendMsg::CODE);
         assert_eq!(result, 4);
-        assert_eq!(&message.unwrap().into_content()[..], b"pong");
+        assert_eq!(&message.unwrap().take_content()[..], b"pong");
 
         let mut data = [0; 16];
         let (length, sender) = client.recv_from(&mut data).unwrap();
