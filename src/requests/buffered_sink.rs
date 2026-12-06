@@ -32,7 +32,7 @@ pub struct BufferedSink {
     socket_manager: SocketManager,
     buffer: Rc<RefCell<Buffer>>,
     thread_channel: ThreadChannel<Message, Message>,
-    events: EventQueue,
+    events: EventQueue<Message>,
     parent: Parent<Message>,
 }
 
@@ -41,7 +41,7 @@ impl BufferedSink {
         socket_manager: &SocketManager,
         buffer: &Rc<RefCell<Buffer>>,
         thread_channel: &ThreadChannel<Message, Message>,
-        events: &EventQueue,
+        events: &EventQueue<Message>,
     ) -> Rc<Self> {
         let socket = SocketSink {
             socket_manager: socket_manager.clone(),
@@ -109,7 +109,7 @@ impl Sink<Command<Message>> for SocketSink {
 impl EventManager for Rc<BufferedSink> {
     type Output = Message;
 
-    fn events(&self) -> &EventQueue {
+    fn events(&self) -> &EventQueue<Message> {
         &self.events
     }
 

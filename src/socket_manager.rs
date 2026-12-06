@@ -179,7 +179,7 @@ impl SocketManager {
         &self,
         buffer: &Rc<RefCell<Buffer>>,
         thread_channel: &ThreadChannel<Message, Message>,
-        inbound: &EventQueue,
+        inbound: &EventQueue<Message>,
     ) -> Rc<dyn EventManagerProxy> {
         (self.inner.provider)(self, buffer, thread_channel, inbound)
     }
