@@ -71,6 +71,13 @@ impl Buffer {
         }
     }
 
+    pub fn reuse(&mut self, mut packet: Vec<Message>) {
+        if self.queued.capacity() == 0 {
+            packet.clear();
+            self.queued = packet;
+        }
+    }
+
     pub fn take_slowmode_change(&mut self) -> bool {
         mem::take(&mut self.slowmode_changed)
     }

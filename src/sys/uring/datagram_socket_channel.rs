@@ -58,7 +58,10 @@ impl DatagramSocketChannel {
 
     fn next_packet(&mut self) {
         let limit = self.channel.socket_manager().packet_limit();
-        self.pending.extend(self.channel.buffer().borrow_mut().read(limit));
+        let mut buffer = self.channel.buffer().borrow_mut();
+        let mut packet = buffer.read(limit);
+        self.pending.extend(packet.drain(..));
+        buffer.reuse(packet);
     }
 }
 
@@ -113,8 +116,10 @@ impl SocketHandler for DatagramSocketChannel {
             opcode::RecvMsg::CODE => {
                 self.receiving -= 1;
                 if result >= 0 {
-                    if let Some(message) = packet.into_request::<Message>() {
-                        if let (content, Some(address)) = message.complete(result as usize) {
+                    if let Some(mut message) = packet.into_request::<Message>() {
+                        let data = message.complete(result as usize);
+                        manager.array.messages.push(message);
+                        if let (content, Some(address)) = data {
                             self.channel.read(manager, crate::Message::new(content, address));
                         }
                     }
@@ -124,8 +129,9 @@ impl SocketHandler for DatagramSocketChannel {
             }
             opcode::SendMsg::CODE => {
                 self.sending -= 1;
-                if let Some(message) = packet.into_request::<Message>() {
-                    let content = message.into_content();
+                if let Some(mut message) = packet.into_request::<Message>() {
+                    let content = message.take_content();
+                    manager.array.messages.push(message);
                     if result >= 0 || result == -Errno::CONNREFUSED.raw_os_error() {
                         self.channel.handle_response(content.len());
                     }

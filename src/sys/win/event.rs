@@ -44,15 +44,15 @@ impl Event {
     pub(crate) const RECEIVE: u32 = 1 << 0;
     pub(crate) const SEND: u32 = 1 << 1;
 
-    pub(crate) fn receive(capacity: usize) -> Box<Self> {
-        let mut event = Self::new(BytesMut::with_capacity(capacity), Event::RECEIVE);
+    pub(crate) fn receive(event: Option<Box<Self>>, capacity: usize) -> Box<Self> {
+        let mut event = Self::new(event, BytesMut::with_capacity(capacity), Event::RECEIVE);
         event.address_length = mem::size_of::<SockAddrStorage>() as i32;
         event
     }
 
-    pub(crate) fn send(packet: Message, has_remote: bool) -> Box<Self> {
+    pub(crate) fn send(event: Option<Box<Self>>, packet: Message, has_remote: bool) -> Box<Self> {
         let address = SockAddr::from(packet.socket_address());
-        let mut event = Self::new(packet.into_content(), Event::SEND);
+        let mut event = Self::new(event, packet.into_content(), Event::SEND);
         if !has_remote {
             unsafe {
                 ptr::copy_nonoverlapping(
@@ -66,8 +66,8 @@ impl Event {
         event
     }
 
-    fn new(content: BytesMut, opcode: u32) -> Box<Self> {
-        Box::new(Self {
+    fn new(event: Option<Box<Self>>, content: BytesMut, opcode: u32) -> Box<Self> {
+        let value = Self {
             overlapped: unsafe { mem::zeroed() },
             content,
             address: SockAddrStorage::zeroed(),
@@ -75,7 +75,14 @@ impl Event {
             flags: 0,
             opcode,
             result: 0,
-        })
+        };
+        match event {
+            Some(mut event) => {
+                *event = value;
+                event
+            }
+            None => Box::new(value),
+        }
     }
 
     pub(crate) fn opcode(&self) -> u32 {
@@ -90,10 +97,10 @@ impl Event {
         self.content.len()
     }
 
-    pub(crate) fn into_message(self: Box<Self>) -> Option<Message> {
-        let event = *self;
-        let address = unsafe { SockAddr::new(event.address, event.address_length) }.as_socket()?;
-        Some(Message::new(event.content, address))
+    pub(crate) fn take_message(&mut self) -> Option<Message> {
+        let storage = mem::replace(&mut self.address, SockAddrStorage::zeroed());
+        let address = unsafe { SockAddr::new(storage, self.address_length) }.as_socket()?;
+        Some(Message::new(mem::take(&mut self.content), address))
     }
 
     pub(crate) fn start(&mut self, socket: SOCKET) -> i32 {

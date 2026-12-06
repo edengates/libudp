@@ -57,7 +57,10 @@ impl DatagramSocketChannel {
 
     fn next_packet(&mut self) {
         let limit = self.channel.socket_manager().packet_limit();
-        self.pending.extend(self.channel.buffer().borrow_mut().read(limit));
+        let mut buffer = self.channel.buffer().borrow_mut();
+        let mut packet = buffer.read(limit);
+        self.pending.extend(packet.drain(..));
+        buffer.reuse(packet);
     }
 }
 
@@ -103,7 +106,7 @@ impl SocketHandler for DatagramSocketChannel {
     }
 
     fn handle(&mut self, manager: &mut ScheduledExecutorService, completion: Completion) -> io::Result<bool> {
-        let Ok(event) = Event::from_completion(completion) else {
+        let Ok(mut event) = Event::from_completion(completion) else {
             return Ok(false);
         };
         let result = event.result();
@@ -111,7 +114,9 @@ impl SocketHandler for DatagramSocketChannel {
             Event::RECEIVE => {
                 self.receiving -= 1;
                 if result == 0 {
-                    if let Some(message) = event.into_message() {
+                    let message = event.take_message();
+                    manager.array.events.push(event);
+                    if let Some(message) = message {
                         self.channel.read(manager, message);
                     }
                 } else if !Self::is_ignored(result) {
@@ -123,6 +128,7 @@ impl SocketHandler for DatagramSocketChannel {
                 if result == 0 || Self::is_ignored(result) {
                     self.channel.handle_response(event.size());
                 }
+                manager.array.events.push(event);
                 if result != 0 && !Self::is_ignored(result) {
                     return Ok(false);
                 }

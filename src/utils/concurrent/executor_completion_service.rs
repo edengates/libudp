@@ -371,9 +371,9 @@ mod tests {
 
         #[cfg(windows)]
         fn handle(&mut self, manager: &mut ScheduledExecutorService, data: Completion) -> io::Result<bool> {
-            let event = Event::from_completion(data)?;
+            let mut event = Event::from_completion(data)?;
             if event.opcode() == Event::RECEIVE {
-                let message = event.into_message().ok_or(io::ErrorKind::InvalidData)?;
+                let message = event.take_message().ok_or(io::ErrorKind::InvalidData)?;
                 manager.send_to(&self.socket, message, false)?;
                 return receive(manager, &self.socket);
             }

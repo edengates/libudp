@@ -31,6 +31,8 @@ use windows_sys::Win32::System::IO::OVERLAPPED_ENTRY;
 pub struct EventArray {
     pub(crate) entries: Vec<OVERLAPPED_ENTRY>,
     pub(crate) requests: FxHashMap<usize, Box<dyn Request>>,
+    #[allow(clippy::vec_box)]
+    pub(crate) events: Vec<Box<Event>>,
 }
 
 impl EventArray {
@@ -39,6 +41,7 @@ impl EventArray {
             // SAFETY: An all-zero `OVERLAPPED_ENTRY` is valid, it only has integers and pointers.
             entries: vec![unsafe { mem::zeroed() }; capacity.max(1)],
             requests: FxHashMap::default(),
+            events: Vec::new(),
         }
     }
 }
@@ -72,11 +75,13 @@ impl ScheduledExecutorService {
     }
 
     pub(crate) fn receive_from<S: AsRawSocket>(&mut self, socket: &S, capacity: usize) -> io::Result<()> {
-        self.submit_request(Event::receive(capacity), |event| event.start(socket.as_raw_socket() as SOCKET))
+        let event = Event::receive(self.array.events.pop(), capacity);
+        self.submit_request(event, |event| event.start(socket.as_raw_socket() as SOCKET))
     }
 
     pub(crate) fn send_to<S: AsRawSocket>(&mut self, socket: &S, packet: Message, has_remote: bool) -> io::Result<()> {
-        self.submit_request(Event::send(packet, has_remote), |event| event.start(socket.as_raw_socket() as SOCKET))
+        let event = Event::send(self.array.events.pop(), packet, has_remote);
+        self.submit_request(event, |event| event.start(socket.as_raw_socket() as SOCKET))
     }
 
     /// Submits an operation for the handler that is being handled.
@@ -228,10 +233,10 @@ mod tests {
 
         client.send_to(b"ping", address).unwrap();
 
-        let event = on_success(&mut manager, &receiver);
+        let mut event = on_success(&mut manager, &receiver);
         assert_eq!(event.opcode(), Event::RECEIVE);
         assert_eq!(event.result(), 0);
-        let message = event.into_message().unwrap();
+        let message = event.take_message().unwrap();
         assert_eq!(&message.data()[..], b"ping");
         assert_eq!(message.socket_address(), client.local_addr().unwrap());
     }
@@ -246,7 +251,7 @@ mod tests {
 
         client.send_to(b"hello world", address).unwrap();
 
-        let message = on_success(&mut manager, &receiver).into_message().unwrap();
+        let message = on_success(&mut manager, &receiver).take_message().unwrap();
         assert_eq!(&message.data()[..], b"hell");
     }
 

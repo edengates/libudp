@@ -74,7 +74,10 @@ impl DatagramSocketChannel {
 
     fn next_packet(&mut self) {
         let limit = self.channel.socket_manager().packet_limit();
-        self.pending.extend(self.channel.buffer().borrow_mut().read(limit));
+        let mut buffer = self.channel.buffer().borrow_mut();
+        let mut packet = buffer.read(limit);
+        self.pending.extend(packet.drain(..));
+        buffer.reuse(packet);
     }
 
     fn send(&mut self) -> io::Result<bool> {

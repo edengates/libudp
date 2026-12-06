@@ -146,6 +146,8 @@ mod linux {
         pub(in crate::handle) entries: Vec<poll::Event>,
         pub(in crate::handle) response_total: usize,
         pub(in crate::handle) requests: FxHashMap<u64, Box<dyn Request>>,
+        #[allow(clippy::vec_box)]
+        pub(in crate::handle) messages: Vec<Box<uring::Message>>,
         slot: u16,
     }
 
@@ -158,6 +160,7 @@ mod linux {
                 entries: vec![poll::Event { flags: EventFlags::empty(), data: EventData::new_u64(0) }; capacity.max(1)],
                 response_total: 0,
                 requests: FxHashMap::default(),
+                messages: Vec::new(),
                 slot: 0,
             }
         }

@@ -32,18 +32,18 @@ pub struct Message {
 }
 
 impl Message {
-    pub(crate) fn receive(capacity: usize) -> Box<Self> {
+    pub(crate) fn receive(message: Option<Box<Self>>, capacity: usize) -> Box<Self> {
         let content = BytesMut::with_capacity(capacity);
-        let mut message = Self::new(content);
+        let mut message = Self::new(message, content);
         message.vector.iov_base = message.content.spare_capacity_mut().as_mut_ptr().cast();
         message.vector.iov_len = message.content.capacity();
         message.link(mem::size_of::<SockAddrStorage>() as libc::socklen_t);
         message
     }
 
-    pub(crate) fn send(packet: crate::Message, has_remote: bool) -> Box<Self> {
+    pub(crate) fn send(message: Option<Box<Self>>, packet: crate::Message, has_remote: bool) -> Box<Self> {
         let address = SockAddr::from(packet.socket_address());
-        let mut message = Self::new(packet.into_content());
+        let mut message = Self::new(message, packet.into_content());
         message.vector.iov_base = message.content.as_ptr().cast_mut().cast();
         message.vector.iov_len = message.content.len();
         let length = if has_remote { 0 } else { address.len() };
@@ -62,24 +62,31 @@ impl Message {
         &mut self.header
     }
 
-    pub(crate) fn complete(self: Box<Self>, length: usize) -> (BytesMut, Option<SocketAddr>) {
-        let mut message = *self;
-        unsafe { message.content.set_len(length.min(message.content.capacity())) };
-        let address = unsafe { SockAddr::new(message.address, message.header.msg_namelen) };
-        (message.content, address.as_socket())
+    pub(crate) fn complete(&mut self, length: usize) -> (BytesMut, Option<SocketAddr>) {
+        unsafe { self.content.set_len(length.min(self.content.capacity())) };
+        let storage = mem::replace(&mut self.address, SockAddrStorage::zeroed());
+        let address = unsafe { SockAddr::new(storage, self.header.msg_namelen) };
+        (mem::take(&mut self.content), address.as_socket())
     }
 
-    pub(crate) fn into_content(self: Box<Self>) -> BytesMut {
-        self.content
+    pub(crate) fn take_content(&mut self) -> BytesMut {
+        mem::take(&mut self.content)
     }
 
-    fn new(content: BytesMut) -> Box<Self> {
-        Box::new(Self {
+    fn new(message: Option<Box<Self>>, content: BytesMut) -> Box<Self> {
+        let value = Self {
             header: unsafe { mem::zeroed() },
             vector: unsafe { mem::zeroed() },
             address: SockAddrStorage::zeroed(),
             content,
-        })
+        };
+        match message {
+            Some(mut message) => {
+                *message = value;
+                message
+            }
+            None => Box::new(value),
+        }
     }
 
     fn link(&mut self, name_length: libc::socklen_t) {
