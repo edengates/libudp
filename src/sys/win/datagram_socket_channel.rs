@@ -239,7 +239,7 @@ mod tests {
         manager.register(Box::new(DatagramSocketChannel::new(socket, socket_manager))).unwrap();
 
         exchange(&mut manager, UdpSocket::bind("127.0.0.1:0").unwrap(), address);
-        assert_eq!(manager.sockets_total(), 1);
+        assert_eq!(manager.socket_count(), 1);
 
         manager.close();
         assert_eq!(manager.pending(), 0);
