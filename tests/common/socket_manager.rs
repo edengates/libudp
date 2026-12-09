@@ -46,6 +46,24 @@ impl ListenerAdapter<Message, Message> for EchoAdapter {
 }
 
 #[derive(Clone)]
+struct LocalAddressAdapter {
+    callback: Sender<Option<SocketAddr>>,
+}
+
+impl EventListener<Message, Message> for LocalAddressAdapter {}
+
+impl ListenerAdapter<Message, Message> for LocalAddressAdapter {
+    async fn on_message_received(&mut self, channel: &mut DatagramChannel<Message, Message>, message: Message) -> io::Result<()> {
+        self.callback.send(message.local_address()).ok();
+        channel.send_message(message).complete()
+    }
+
+    async fn write(&mut self, channel: &mut DatagramChannel<Message, Message>, message: Message) -> io::Result<()> {
+        channel.write(message)
+    }
+}
+
+#[derive(Clone)]
 struct ThreadChannelAdapter {
     callback: Sender<ThreadChannel<Message, Message>>,
 }
@@ -341,6 +359,25 @@ fn echo() {
     let (received, sender) = receive(&client);
     assert_eq!(received, b"ping");
     assert_eq!(sender, server.local_address());
+}
+
+#[test]
+fn local_address() {
+    let (sender, receiver) = mpsc::channel();
+    let server = builder()
+        .set_local_address("0.0.0.0:0".parse().unwrap())
+        .add_event_listener(LocalAddressAdapter { callback: sender })
+        .build()
+        .unwrap();
+    let address = SocketAddr::from(([127, 0, 0, 1], server.local_address().port()));
+    let client = client();
+
+    client.send_to(b"ping", address).unwrap();
+
+    assert_eq!(receiver.recv_timeout(Duration::from_secs(5)).unwrap(), Some(address));
+    let (received, sender) = receive(&client);
+    assert_eq!(received, b"ping");
+    assert_eq!(sender, address);
 }
 
 #[test]

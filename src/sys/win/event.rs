@@ -17,14 +17,18 @@
 //! The completed operations of sockets reported by the I/O completion port.
 use crate::Message;
 use bytes::{BufMut, BytesMut};
+use crate::handle::socket::{self, Control};
 use crate::handle::{Completion, Request};
 use socket2::{SockAddr, SockAddrStorage};
 use std::any::Any;
 use std::io;
 use std::mem;
+use std::net::SocketAddr;
 use std::ptr;
 use windows_sys::Win32::Foundation::ERROR_MORE_DATA;
-use windows_sys::Win32::Networking::WinSock::{SOCKADDR, SOCKET, WSABUF, WSARecvFrom, WSASend, WSASendTo};
+use windows_sys::Win32::Networking::WinSock::{
+    SOCKADDR, SOCKET, SOCKET_ERROR, WSABUF, WSAEOPNOTSUPP, WSAMSG, WSASend, WSASendMsg, WSASendTo, WSASetLastError,
+};
 use windows_sys::Win32::System::IO::OVERLAPPED;
 
 /// Once submitted, the event must not be moved or released until Windows has completed the operation.
@@ -35,7 +39,10 @@ pub struct Event {
     content: BytesMut,
     address: SockAddrStorage,
     address_length: i32,
-    flags: u32,
+    vector: WSABUF,
+    message: WSAMSG,
+    control: Control,
+    control_length: usize,
     opcode: u32,
     result: i32,
 }
@@ -47,12 +54,17 @@ impl Event {
     pub(crate) fn receive(event: Option<Box<Self>>, capacity: usize) -> Box<Self> {
         let mut event = Self::new(event, BytesMut::with_capacity(capacity), Event::RECEIVE);
         event.address_length = mem::size_of::<SockAddrStorage>() as i32;
+        event.control_length = mem::size_of::<Control>();
         event
     }
 
     pub(crate) fn send(event: Option<Box<Self>>, packet: Message, has_remote: bool) -> Box<Self> {
         let address = SockAddr::from(packet.address());
+        let local_address = packet.local_address().filter(|_| !has_remote);
         let mut event = Self::new(event, packet.into_data(), Event::SEND);
+        if let Some(local_address) = local_address {
+            event.control_length = event.control.set_source(local_address);
+        }
         if !has_remote {
             unsafe {
                 ptr::copy_nonoverlapping(
@@ -72,7 +84,10 @@ impl Event {
             content,
             address: SockAddrStorage::zeroed(),
             address_length: 0,
-            flags: 0,
+            vector: WSABUF { len: 0, buf: ptr::null_mut() },
+            message: unsafe { mem::zeroed() },
+            control: Control::new(),
+            control_length: 0,
             opcode,
             result: 0,
         };
@@ -93,14 +108,29 @@ impl Event {
         self.result
     }
 
+
     pub(crate) fn size(&self) -> usize {
         self.content.len()
     }
 
-    pub(crate) fn take_message(&mut self) -> Option<Message> {
+    /// Takes a received message, with the address it was sent to, with the port of the `local` address.
+    pub(crate) fn take_message(&mut self, local: SocketAddr) -> Option<Message> {
         let storage = mem::replace(&mut self.address, SockAddrStorage::zeroed());
-        let address = unsafe { SockAddr::new(storage, self.address_length) }.as_socket()?;
-        Some(Message::new(mem::take(&mut self.content), address))
+        let address = unsafe { SockAddr::new(storage, self.message.namelen) }.as_socket()?;
+        let destination = self.control.destination(self.message.Control.len as usize, local);
+        Some(Message::received(mem::take(&mut self.content), address, destination))
+    }
+
+    fn link(&mut self, buffer: WSABUF) {
+        self.vector = buffer;
+        self.message = WSAMSG {
+            name: ptr::addr_of_mut!(self.address).cast::<SOCKADDR>(),
+            namelen: self.address_length,
+            lpBuffers: &raw mut self.vector,
+            dwBufferCount: 1,
+            Control: self.control.buffer(self.control_length),
+            dwFlags: 0,
+        };
     }
 
     pub(crate) fn start(&mut self, socket: SOCKET) -> i32 {
@@ -110,17 +140,17 @@ impl Event {
                 Event::RECEIVE => {
                     let chunk = self.content.spare_capacity_mut();
                     let buffer = WSABUF { len: chunk.len() as u32, buf: chunk.as_mut_ptr().cast() };
-                    WSARecvFrom(
-                        socket,
-                        &buffer,
-                        1,
-                        ptr::null_mut(),
-                        &mut self.flags,
-                        ptr::addr_of_mut!(self.address).cast::<SOCKADDR>(),
-                        &mut self.address_length,
-                        &mut self.overlapped,
-                        None,
-                    )
+                    self.link(buffer);
+                    let Some(receive) = socket::receive_message(socket) else {
+                        WSASetLastError(WSAEOPNOTSUPP);
+                        return SOCKET_ERROR;
+                    };
+                    receive(socket, &mut self.message, ptr::null_mut(), &mut self.overlapped, None)
+                }
+                _ if self.control_length > 0 => {
+                    let buffer = WSABUF { len: self.content.len() as u32, buf: self.content.as_mut_ptr() };
+                    self.link(buffer);
+                    WSASendMsg(socket, &self.message, 0, ptr::null_mut(), &mut self.overlapped, None)
                 }
                 _ => {
                     let buffer = WSABUF { len: self.content.len() as u32, buf: self.content.as_mut_ptr() };

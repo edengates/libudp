@@ -214,9 +214,10 @@ mod tests {
         let (opcode, result, message) = on_success(&mut manager, &receiver);
         assert_eq!(opcode, opcode::RecvMsg::CODE);
         assert_eq!(result, 4);
-        let (content, sender) = message.unwrap().complete(result as usize);
+        let (content, sender, destination) = message.unwrap().complete(result as usize, address);
         assert_eq!(&content[..], b"ping");
         assert_eq!(sender, Some(client.local_addr().unwrap()));
+        assert_eq!(destination, Some(address));
     }
 
     #[test]
@@ -230,7 +231,7 @@ mod tests {
         client.send_to(b"hello world", address).unwrap();
 
         let (_, result, message) = on_success(&mut manager, &receiver);
-        let (content, _) = message.unwrap().complete(result as usize);
+        let (content, _, _) = message.unwrap().complete(result as usize, address);
         assert_eq!(&content[..], b"hell");
     }
 

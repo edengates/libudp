@@ -114,7 +114,7 @@ impl SocketHandler for DatagramSocketChannel {
             Event::RECEIVE => {
                 self.receiving -= 1;
                 if result == 0 {
-                    let message = event.take_message();
+                    let message = event.take_message(self.channel.socket_manager().local_address());
                     manager.array.events.push(event);
                     if let Some(message) = message {
                         self.channel.read(manager, message);

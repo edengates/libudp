@@ -17,9 +17,12 @@
 use crate::utils::config::SocketConfig;
 use bytes::BytesMut;
 use rustix::io::Errno;
-use socket2::{Domain, SockAddr, SockRef, Socket, Type};
-use std::io;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
+use libc::c_int;
+use socket2::{Domain, MsgHdr, SockAddr, SockAddrStorage, SockRef, Socket, Type};
+use std::io::{self, IoSlice};
+use std::mem;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
+use std::os::fd::AsRawFd;
 
 fn new_socket(domain: Domain, kind: Type) -> io::Result<Socket> {
     #[cfg(target_os = "macos")]
@@ -51,6 +54,15 @@ pub(crate) fn datagram(config: &SocketConfig) -> io::Result<UdpSocket> {
             }
         }
     }
+    if address.is_ipv6() {
+        enable(&socket, libc::IPPROTO_IPV6, libc::IPV6_RECVPKTINFO)?;
+    }
+    if address.is_ipv4() || cfg!(target_os = "linux") {
+        #[cfg(not(target_os = "freebsd"))]
+        enable(&socket, libc::IPPROTO_IP, libc::IP_PKTINFO)?;
+        #[cfg(target_os = "freebsd")]
+        enable(&socket, libc::IPPROTO_IP, libc::IP_RECVDSTADDR)?;
+    }
     if config.is_broadcast_enabled() {
         socket.set_broadcast(true)?;
     }
@@ -67,23 +79,166 @@ pub(crate) fn datagram(config: &SocketConfig) -> io::Result<UdpSocket> {
     Ok(UdpSocket::from(socket))
 }
 
+fn enable(socket: &Socket, level: c_int, name: c_int) -> io::Result<()> {
+    let value: c_int = 1;
+    let result = unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(),
+            level,
+            name,
+            (&raw const value).cast(),
+            mem::size_of::<c_int>() as libc::socklen_t,
+        )
+    };
+    if result == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// The control messages of one datagram, aligned like a `cmsghdr`.
+#[repr(C, align(8))]
+pub(crate) struct Control([u8; 64]);
+
+impl Control {
+    pub(crate) fn new() -> Self {
+        Self([0; 64])
+    }
+
+    pub(crate) fn as_mut_ptr(&mut self) -> *mut libc::c_void {
+        self.0.as_mut_ptr().cast()
+    }
+
+    /// Writes the control message that sends a datagram from the `address`, returning its length.
+    pub(crate) fn set_source(&mut self, address: SocketAddr) -> usize {
+        match address.ip().to_canonical() {
+            #[cfg(not(target_os = "freebsd"))]
+            IpAddr::V4(address) => {
+                let mut info: libc::in_pktinfo = unsafe { mem::zeroed() };
+                info.ipi_spec_dst.s_addr = u32::from_ne_bytes(address.octets());
+                self.write(libc::IPPROTO_IP, libc::IP_PKTINFO, info)
+            }
+            #[cfg(target_os = "freebsd")]
+            IpAddr::V4(address) => {
+                let info = libc::in_addr { s_addr: u32::from_ne_bytes(address.octets()) };
+                self.write(libc::IPPROTO_IP, libc::IP_SENDSRCADDR, info)
+            }
+            IpAddr::V6(address) => {
+                let mut info: libc::in6_pktinfo = unsafe { mem::zeroed() };
+                info.ipi6_addr.s6_addr = address.octets();
+                self.write(libc::IPPROTO_IPV6, libc::IPV6_PKTINFO, info)
+            }
+        }
+    }
+
+    fn write<T>(&mut self, level: c_int, kind: c_int, value: T) -> usize {
+        self.0.fill(0);
+        let header = self.0.as_mut_ptr().cast::<libc::cmsghdr>();
+        unsafe {
+            (*header).cmsg_len = libc::CMSG_LEN(mem::size_of::<T>() as u32) as _;
+            (*header).cmsg_level = level;
+            (*header).cmsg_type = kind;
+            libc::CMSG_DATA(header).cast::<T>().write_unaligned(value);
+            libc::CMSG_SPACE(mem::size_of::<T>() as u32) as usize
+        }
+    }
+}
+
+/// Finds the address that a received datagram was sent to, with the port of the `local` address.
+///
+/// # Safety
+///
+/// The control messages of the `header` must have been filled by the kernel.
+pub(crate) unsafe fn destination(header: &libc::msghdr, local: SocketAddr) -> Option<SocketAddr> {
+    let mut message = unsafe { libc::CMSG_FIRSTHDR(header) };
+    while let Some(control) = unsafe { message.as_ref() } {
+        let data = unsafe { libc::CMSG_DATA(control) };
+        let address = match (control.cmsg_level, control.cmsg_type) {
+            #[cfg(not(target_os = "freebsd"))]
+            (libc::IPPROTO_IP, libc::IP_PKTINFO) => {
+                let info = unsafe { data.cast::<libc::in_pktinfo>().read_unaligned() };
+                Some(IpAddr::V4(Ipv4Addr::from(info.ipi_addr.s_addr.to_ne_bytes())))
+            }
+            #[cfg(target_os = "freebsd")]
+            (libc::IPPROTO_IP, libc::IP_RECVDSTADDR) => {
+                let info = unsafe { data.cast::<libc::in_addr>().read_unaligned() };
+                Some(IpAddr::V4(Ipv4Addr::from(info.s_addr.to_ne_bytes())))
+            }
+            (libc::IPPROTO_IPV6, libc::IPV6_PKTINFO) => {
+                let info = unsafe { data.cast::<libc::in6_pktinfo>().read_unaligned() };
+                Some(IpAddr::V6(Ipv6Addr::from(info.ipi6_addr.s6_addr)))
+            }
+            _ => None,
+        };
+        if let Some(address) = address {
+            let address = match (address, local) {
+                (IpAddr::V4(address), SocketAddr::V6(_)) => IpAddr::V6(address.to_ipv6_mapped()),
+                _ => address,
+            };
+            return Some(SocketAddr::new(address, local.port()));
+        }
+        message = unsafe { libc::CMSG_NXTHDR(header, message) };
+    }
+    None
+}
+
+/// Receives a datagram, returning its length, its sender and the address it was sent to.
 pub(crate) fn receive_from(
     socket: &UdpSocket,
     buffer: &mut BytesMut,
     limit: usize,
-) -> io::Result<(usize, SocketAddr)> {
+    local: SocketAddr,
+) -> io::Result<(usize, SocketAddr, Option<SocketAddr>)> {
     loop {
         let spare = buffer.spare_capacity_mut();
-        let limit = limit.min(spare.len());
-        match SockRef::from(socket).recv_from(&mut spare[..limit]) {
-            Ok((length, address)) => {
-                unsafe { buffer.set_len(buffer.len() + length) };
-                return Ok((length, address.as_socket().ok_or(io::ErrorKind::InvalidData)?));
+        let mut vector = libc::iovec {
+            iov_base: spare.as_mut_ptr().cast(),
+            iov_len: limit.min(spare.len()),
+        };
+        let mut address = SockAddrStorage::zeroed();
+        let mut control = Control::new();
+        let mut header: libc::msghdr = unsafe { mem::zeroed() };
+        header.msg_name = (&raw mut address).cast();
+        header.msg_namelen = mem::size_of::<SockAddrStorage>() as libc::socklen_t;
+        header.msg_iov = &raw mut vector;
+        header.msg_iovlen = 1;
+        header.msg_control = control.as_mut_ptr();
+        header.msg_controllen = mem::size_of::<Control>() as _;
+        let length = unsafe { libc::recvmsg(socket.as_raw_fd(), &mut header, 0) };
+        if length < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
             }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
+            return Err(error);
         }
+        let length = length as usize;
+        unsafe { buffer.set_len(buffer.len() + length) };
+        let sender = unsafe { SockAddr::new(address, header.msg_namelen) };
+        let sender = sender.as_socket().ok_or(io::ErrorKind::InvalidData)?;
+        return Ok((length, sender, unsafe { destination(&header, local) }));
     }
+}
+
+/// Sends a datagram to the `address`, from the `local` address if there is one.
+pub(crate) fn send_to(
+    socket: &UdpSocket,
+    data: &[u8],
+    address: SocketAddr,
+    local: Option<SocketAddr>,
+) -> io::Result<usize> {
+    let Some(local) = local else {
+        return socket.send_to(data, address);
+    };
+    let mut control = Control::new();
+    let length = control.set_source(local);
+    let address = SockAddr::from(address);
+    let buffers = [IoSlice::new(data)];
+    let message = MsgHdr::new()
+        .with_addr(&address)
+        .with_buffers(&buffers)
+        .with_control(&control.0[..length]);
+    SockRef::from(socket).sendmsg(&message, 0)
 }
 
 #[cfg(test)]
@@ -141,19 +296,67 @@ mod tests {
     #[test]
     fn receive_from() {
         let server = super::datagram(&datagram_config()).unwrap();
+        let local = server.local_addr().unwrap();
         assert_eq!(
-            super::receive_from(&server, &mut BytesMut::with_capacity(4), 4).unwrap_err().kind(),
+            super::receive_from(&server, &mut BytesMut::with_capacity(4), 4, local).unwrap_err().kind(),
             io::ErrorKind::WouldBlock
         );
         let client = UdpSocket::bind("127.0.0.1:0").unwrap();
-        client.send_to(b"hello world", server.local_addr().unwrap()).unwrap();
+        client.send_to(b"hello world", local).unwrap();
         await_ready(&server, PollFlags::IN);
 
         let mut buffer = BytesMut::with_capacity(5);
-        let (length, address) = super::receive_from(&server, &mut buffer, 5).unwrap();
+        let (length, address, destination) = super::receive_from(&server, &mut buffer, 5, local).unwrap();
         assert_eq!(length, 5);
         assert_eq!(address, client.local_addr().unwrap());
+        assert_eq!(destination, Some(local));
         assert_eq!(&buffer[..], b"hello");
+    }
+
+    #[test]
+    fn local_address() {
+        let config = SocketConfig {
+            address: Some("0.0.0.0:0".parse().unwrap()),
+            ..datagram_config()
+        };
+        let server = super::datagram(&config).unwrap();
+        let port = server.local_addr().unwrap().port();
+        let client = UdpSocket::bind("127.0.0.1:0").unwrap();
+        client.send_to(b"ping", ("127.0.0.1", port)).unwrap();
+        await_ready(&server, PollFlags::IN);
+
+        let mut buffer = BytesMut::with_capacity(16);
+        let (_, address, local) = super::receive_from(&server, &mut buffer, 16, server.local_addr().unwrap()).unwrap();
+        assert_eq!(local, Some(SocketAddr::from(([127, 0, 0, 1], port))));
+
+        super::send_to(&server, b"pong", address, local).unwrap();
+        let (length, source) = client.recv_from(&mut [0; 16]).unwrap();
+        assert_eq!(length, 4);
+        assert_eq!(source, local.unwrap());
+    }
+
+    #[test]
+    fn local_address_v6() {
+        let config = SocketConfig {
+            address: Some("[::]:0".parse().unwrap()),
+            ..datagram_config()
+        };
+        let Ok(server) = super::datagram(&config) else {
+            return;
+        };
+        let local = server.local_addr().unwrap();
+        let client = UdpSocket::bind("127.0.0.1:0").unwrap();
+        client.send_to(b"ping", ("127.0.0.1", local.port())).unwrap();
+        await_ready(&server, PollFlags::IN);
+
+        let mut buffer = BytesMut::with_capacity(16);
+        let (_, address, destination) = super::receive_from(&server, &mut buffer, 16, local).unwrap();
+        let mapped = SocketAddr::new(Ipv4Addr::LOCALHOST.to_ipv6_mapped().into(), local.port());
+        assert_eq!(destination, Some(mapped));
+
+        super::send_to(&server, b"pong", address, destination).unwrap();
+        let (_, source) = client.recv_from(&mut [0; 16]).unwrap();
+        assert_eq!(source, SocketAddr::from(([127, 0, 0, 1], local.port())));
     }
 
     #[test]
@@ -164,7 +367,7 @@ mod tests {
         await_ready(&server, PollFlags::IN);
 
         let mut buffer = BytesMut::with_capacity(64);
-        let (length, _) = super::receive_from(&server, &mut buffer, 4).unwrap();
+        let (length, _, _) = super::receive_from(&server, &mut buffer, 4, server.local_addr().unwrap()).unwrap();
         assert_eq!(length, 4);
         assert_eq!(&buffer[..], b"hell");
     }
