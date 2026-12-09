@@ -18,7 +18,7 @@ The core concepts of libudp have been developed to make building scalable socket
 ## Installation
 
 This library is available on crates.io. The latest version is always shown in the
-[GitHub Release](https://github.com/edengates/libudp/releases/latest).
+[GitHub Release](https://github.com/libudp/libudp/releases/latest).
 
 The minimum Rust version supported by libudp is Rust 1.86.
 
@@ -30,7 +30,7 @@ bytes = "1" # required for the BytesMut contents of the messages received and se
 
 ## Getting started
 
-There are a number of [examples](https://github.com/edengates/libudp/tree/master/examples) to introduce you to
+There are a number of [examples](https://github.com/libudp/libudp/tree/master/examples) to introduce you to
 libudp. You can also take a look at the [Documentation](https://docs.rs/libudp).
 
 Every socket implemented by libudp starts out using the
@@ -102,7 +102,7 @@ fn main() -> io::Result<()> {
 }
 ```
 You can find a more thorough example with the
-[MessageLoggerExample](https://github.com/edengates/libudp/blob/master/examples/message_logger.rs) struct.
+[MessageLoggerExample](https://github.com/libudp/libudp/blob/master/examples/message_logger.rs) struct.
 
 ### Example: Message Create
 
@@ -164,7 +164,7 @@ fn main() -> io::Result<()> {
 ```
 
 You can find a more thorough example with the
-[MessageCreateExample](https://github.com/edengates/libudp/blob/master/examples/message_create.rs) struct.
+[MessageCreateExample](https://github.com/libudp/libudp/blob/master/examples/message_create.rs) struct.
 
 ## SocketAction
 
