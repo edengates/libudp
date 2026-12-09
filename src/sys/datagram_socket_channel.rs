@@ -91,7 +91,7 @@ impl DatagramSocketChannel {
             let data = if self.has_remote {
                 self.socket.send(packet.data())
             } else {
-                self.socket.send_to(packet.data(), packet.socket_address())
+                self.socket.send_to(packet.data(), packet.address())
             };
             match data {
                 Ok(_) => {}

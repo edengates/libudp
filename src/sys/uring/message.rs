@@ -42,8 +42,8 @@ impl Message {
     }
 
     pub(crate) fn send(message: Option<Box<Self>>, packet: crate::Message, has_remote: bool) -> Box<Self> {
-        let address = SockAddr::from(packet.socket_address());
-        let mut message = Self::new(message, packet.into_content());
+        let address = SockAddr::from(packet.address());
+        let mut message = Self::new(message, packet.into_data());
         message.vector.iov_base = message.content.as_ptr().cast_mut().cast();
         message.vector.iov_len = message.content.len();
         let length = if has_remote { 0 } else { address.len() };

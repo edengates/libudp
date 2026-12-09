@@ -72,8 +72,8 @@ impl EventListener<Message, Message> for MessageLoggerExample {}
 impl ListenerAdapter<Message, Message> for MessageLoggerExample {
     // Gets called for every message received from the socket
     async fn on_message_received(&mut self, _channel: &mut DatagramChannel<Message, Message>, message: Message) -> io::Result<()> {
-        // The content is the raw bytes of the datagram, the address is the sender of the message
-        println!("[message] {}: {}", message.socket_address(), String::from_utf8_lossy(message.data()));
+        // The data is the raw bytes of the datagram, the address is the sender of the message
+        println!("[message] {}: {}", message.address(), String::from_utf8_lossy(message.data()));
         Ok(())
     }
 

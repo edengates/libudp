@@ -33,7 +33,7 @@ impl ListenerAdapter<Message, Message> for MessageLoggerExample {
     async fn on_message_received(&mut self, _channel: &mut DatagramChannel<Message, Message>, message: Message) -> io::Result<()> {
         // The content is the raw bytes of the datagram, this converts it to a readable string,
         // the address is the sender of the message
-        println!("[message] {}: {}", message.socket_address(), String::from_utf8_lossy(message.data()));
+        println!("[message] {}: {}", message.address(), String::from_utf8_lossy(message.data()));
         Ok(())
     }
 

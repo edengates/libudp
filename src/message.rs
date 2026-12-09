@@ -22,28 +22,28 @@ use std::net::SocketAddr;
 /// The address is the sender of a received message and the recipient of a sent message.
 #[derive(Debug)]
 pub struct Message {
-    content: BytesMut,
+    data: BytesMut,
     address: SocketAddr,
 }
 
 impl Message {
-    /// Creates a new [`Message`] with the provided `content` and `address`.
-    pub fn new(content: BytesMut, address: SocketAddr) -> Self {
-        Self { content, address }
+    /// Creates a new [`Message`] with the provided `data` and `address`.
+    pub fn new(data: BytesMut, address: SocketAddr) -> Self {
+        Self { data, address }
     }
 
-    /// The raw content of this message.
+    /// The raw data of this message.
     pub fn data(&self) -> &BytesMut {
-        &self.content
+        &self.data
     }
 
     /// The socket address of this message, the sender of a received message or the recipient of a sent message.
-    pub fn socket_address(&self) -> SocketAddr {
+    pub fn address(&self) -> SocketAddr {
         self.address
     }
 
-    /// Consumes this message, returning its raw content.
-    pub fn into_content(self) -> BytesMut {
-        self.content
+    /// Consumes this message, returning its raw data.
+    pub fn into_data(self) -> BytesMut {
+        self.data
     }
 }
