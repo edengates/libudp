@@ -238,7 +238,7 @@ mod tests {
         assert_eq!(event.result(), 0);
         let message = event.take_message().unwrap();
         assert_eq!(&message.data()[..], b"ping");
-        assert_eq!(message.socket_address(), client.local_addr().unwrap());
+        assert_eq!(message.address(), client.local_addr().unwrap());
     }
 
     #[test]

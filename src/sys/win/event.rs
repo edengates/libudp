@@ -51,8 +51,8 @@ impl Event {
     }
 
     pub(crate) fn send(event: Option<Box<Self>>, packet: Message, has_remote: bool) -> Box<Self> {
-        let address = SockAddr::from(packet.socket_address());
-        let mut event = Self::new(event, packet.into_content(), Event::SEND);
+        let address = SockAddr::from(packet.address());
+        let mut event = Self::new(event, packet.into_data(), Event::SEND);
         if !has_remote {
             unsafe {
                 ptr::copy_nonoverlapping(

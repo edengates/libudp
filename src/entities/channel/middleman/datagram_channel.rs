@@ -357,6 +357,6 @@ mod tests {
         assert!(channel.write(Message::new(BytesMut::from(&b"pong"[..]), address)).is_err());
         let messages = buffer.borrow_mut().read(usize::MAX);
         assert_eq!(messages.len(), 1);
-        assert_eq!(messages[0].socket_address(), address);
+        assert_eq!(messages[0].address(), address);
     }
 }
