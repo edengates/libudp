@@ -64,7 +64,11 @@ struct SocketSink {
 }
 
 impl SocketSink {
-    fn write(&self, message: Message) -> io::Result<()> {
+    fn write(&self, mut message: Message) -> io::Result<()> {
+        if message.local_address().is_some() && !self.socket_manager.local_address().ip().is_unspecified() {
+            let address = message.address();
+            message = Message::new(message.into_data(), address);
+        }
         self.buffer
             .borrow_mut()
             .write(message, self.socket_manager.threshold(), self.socket_manager.large_threshold())

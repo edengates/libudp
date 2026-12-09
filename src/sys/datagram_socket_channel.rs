@@ -91,7 +91,7 @@ impl DatagramSocketChannel {
             let data = if self.has_remote {
                 self.socket.send(packet.data())
             } else {
-                self.socket.send_to(packet.data(), packet.address())
+                socket::send_to(&self.socket, packet.data(), packet.address(), packet.local_address())
             };
             match data {
                 Ok(_) => {}
@@ -107,11 +107,13 @@ impl DatagramSocketChannel {
 
     fn read(&mut self, manager: &mut ScheduledExecutorService) -> io::Result<bool> {
         let buffer_size = self.channel.socket_manager().buffer_size();
+        let local_address = self.channel.socket_manager().local_address();
         for _ in 0..self.channel.socket_manager().chunk_limit() {
             let data = {
                 let buffer = manager.read_buffer();
                 buffer.reserve(buffer_size);
-                socket::receive_from(&self.socket, buffer, buffer_size).map(|(_, address)| (address, buffer.split()))
+                socket::receive_from(&self.socket, buffer, buffer_size, local_address)
+                    .map(|(_, address, local_address)| (address, local_address, buffer.split()))
             };
             match data {
                 Err(error)
@@ -119,8 +121,8 @@ impl DatagramSocketChannel {
                 {
                     break;
                 }
-                Ok((address, content)) => {
-                    self.channel.read(manager, Message::new(content, address));
+                Ok((address, local_address, content)) => {
+                    self.channel.read(manager, Message::received(content, address, local_address));
                     if self.channel.is_connected() || {
                         let buffer = self.channel.buffer().borrow();
                         !buffer.is_open() || buffer.is_deafened()

@@ -117,10 +117,10 @@ impl SocketHandler for DatagramSocketChannel {
                 self.receiving -= 1;
                 if result >= 0 {
                     if let Some(mut message) = packet.into_request::<Message>() {
-                        let data = message.complete(result as usize);
+                        let data = message.complete(result as usize, self.channel.socket_manager().local_address());
                         manager.array.messages.push(message);
-                        if let (content, Some(address)) = data {
-                            self.channel.read(manager, crate::Message::new(content, address));
+                        if let (content, Some(address), local_address) = data {
+                            self.channel.read(manager, crate::Message::received(content, address, local_address));
                         }
                     }
                 } else if !Self::is_ignored(result) {

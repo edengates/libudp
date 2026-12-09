@@ -16,6 +16,7 @@
 
 use bytes::BytesMut;
 use crate::handle::Request;
+use crate::handle::socket::{self, Control};
 use socket2::{SockAddr, SockAddrStorage};
 use std::any::Any;
 use std::mem;
@@ -28,6 +29,7 @@ pub struct Message {
     header: libc::msghdr,
     vector: libc::iovec,
     address: SockAddrStorage,
+    control: Control,
     content: BytesMut,
 }
 
@@ -38,12 +40,20 @@ impl Message {
         message.vector.iov_base = message.content.spare_capacity_mut().as_mut_ptr().cast();
         message.vector.iov_len = message.content.capacity();
         message.link(mem::size_of::<SockAddrStorage>() as libc::socklen_t);
+        message.header.msg_control = message.control.as_mut_ptr();
+        message.header.msg_controllen = mem::size_of::<Control>() as _;
         message
     }
 
     pub(crate) fn send(message: Option<Box<Self>>, packet: crate::Message, has_remote: bool) -> Box<Self> {
         let address = SockAddr::from(packet.address());
+        let local_address = packet.local_address().filter(|_| !has_remote);
         let mut message = Self::new(message, packet.into_data());
+        if let Some(local_address) = local_address {
+            let length = message.control.set_source(local_address);
+            message.header.msg_control = message.control.as_mut_ptr();
+            message.header.msg_controllen = length as _;
+        }
         message.vector.iov_base = message.content.as_ptr().cast_mut().cast();
         message.vector.iov_len = message.content.len();
         let length = if has_remote { 0 } else { address.len() };
@@ -62,11 +72,14 @@ impl Message {
         &mut self.header
     }
 
-    pub(crate) fn complete(&mut self, length: usize) -> (BytesMut, Option<SocketAddr>) {
+    /// Completes a received message, returning its data, its sender and the address it was sent to, with the port of
+    /// the `local` address.
+    pub(crate) fn complete(&mut self, length: usize, local: SocketAddr) -> (BytesMut, Option<SocketAddr>, Option<SocketAddr>) {
         unsafe { self.content.set_len(length.min(self.content.capacity())) };
+        let destination = unsafe { socket::destination(&self.header, local) };
         let storage = mem::replace(&mut self.address, SockAddrStorage::zeroed());
         let address = unsafe { SockAddr::new(storage, self.header.msg_namelen) };
-        (mem::take(&mut self.content), address.as_socket())
+        (mem::take(&mut self.content), address.as_socket(), destination)
     }
 
     pub(crate) fn take_content(&mut self) -> BytesMut {
@@ -78,6 +91,7 @@ impl Message {
             header: unsafe { mem::zeroed() },
             vector: unsafe { mem::zeroed() },
             address: SockAddrStorage::zeroed(),
+            control: Control::new(),
             content,
         };
         match message {

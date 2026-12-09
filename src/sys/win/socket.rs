@@ -17,11 +17,15 @@
 use crate::utils::config::SocketConfig;
 use socket2::{Domain, SockAddr, Socket, Type};
 use std::io;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
+use std::mem;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::os::windows::io::AsRawSocket;
 use std::ptr;
+use std::sync::OnceLock;
 use windows_sys::Win32::Networking::WinSock::{
-    SIO_UDP_CONNRESET, SOCKET, SOCKET_ERROR, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, WSAGetLastError, WSAIoctl, setsockopt,
+    CMSGHDR, IN_ADDR, IN_ADDR_0, IN_PKTINFO, IN6_ADDR, IN6_ADDR_0, IN6_PKTINFO, IP_PKTINFO, IPPROTO_IP, IPPROTO_IPV6,
+    IPV6_PKTINFO, LPFN_WSARECVMSG, SIO_GET_EXTENSION_FUNCTION_POINTER, SIO_UDP_CONNRESET, SOCKET, SOCKET_ERROR,
+    SOL_SOCKET, SO_EXCLUSIVEADDRUSE, WSABUF, WSAGetLastError, WSAID_WSARECVMSG, WSAIoctl, setsockopt,
 };
 
 pub(crate) fn datagram(config: &SocketConfig) -> io::Result<UdpSocket> {
@@ -37,7 +41,9 @@ pub(crate) fn datagram(config: &SocketConfig) -> io::Result<UdpSocket> {
     }
     if address.is_ipv6() {
         socket.set_only_v6(false)?;
+        set_option(&socket, IPPROTO_IPV6, IPV6_PKTINFO, 1)?;
     }
+    set_option(&socket, IPPROTO_IP, IP_PKTINFO, 1)?;
     if config.is_broadcast_enabled() {
         socket.set_broadcast(true)?;
     }
@@ -56,17 +62,128 @@ pub(crate) fn datagram(config: &SocketConfig) -> io::Result<UdpSocket> {
 }
 
 fn exclusive_address(socket: &Socket) -> io::Result<()> {
-    let enable = 1i32;
+    set_option(socket, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, 1)
+}
+
+fn set_option(socket: &Socket, level: i32, name: i32, value: i32) -> io::Result<()> {
     let data = unsafe {
         setsockopt(
             socket.as_raw_socket() as SOCKET,
-            SOL_SOCKET,
-            SO_EXCLUSIVEADDRUSE,
-            (&enable as *const i32).cast(),
+            level,
+            name,
+            (&value as *const i32).cast(),
             size_of::<i32>() as i32,
         )
     };
     if data == SOCKET_ERROR { Err(last_error()) } else { Ok(()) }
+}
+
+/// The `WSARecvMsg` extension function, which is found once from the first socket that receives a message.
+pub(crate) fn receive_message(socket: SOCKET) -> LPFN_WSARECVMSG {
+    static FUNCTION: OnceLock<LPFN_WSARECVMSG> = OnceLock::new();
+    *FUNCTION.get_or_init(|| {
+        let id = WSAID_WSARECVMSG;
+        let mut function: LPFN_WSARECVMSG = None;
+        let mut returned = 0;
+        unsafe {
+            WSAIoctl(
+                socket,
+                SIO_GET_EXTENSION_FUNCTION_POINTER,
+                (&raw const id).cast(),
+                mem::size_of_val(&id) as u32,
+                (&raw mut function).cast(),
+                mem::size_of::<LPFN_WSARECVMSG>() as u32,
+                &mut returned,
+                ptr::null_mut(),
+                None,
+            )
+        };
+        function
+    })
+}
+
+const fn align(length: usize) -> usize {
+    (length + mem::align_of::<usize>() - 1) & !(mem::align_of::<usize>() - 1)
+}
+
+const DATA_OFFSET: usize = align(mem::size_of::<CMSGHDR>());
+
+/// The control messages of one datagram, aligned like a `CMSGHDR`.
+#[repr(C, align(8))]
+pub(crate) struct Control([u8; 64]);
+
+impl Control {
+    pub(crate) fn new() -> Self {
+        Self([0; 64])
+    }
+
+    pub(crate) fn buffer(&mut self, length: usize) -> WSABUF {
+        WSABUF { len: length as u32, buf: self.0.as_mut_ptr() }
+    }
+
+    /// Writes the control message that sends a datagram from the `address`, returning its length.
+    pub(crate) fn set_source(&mut self, address: SocketAddr) -> usize {
+        match address.ip().to_canonical() {
+            IpAddr::V4(address) => {
+                let info = IN_PKTINFO {
+                    ipi_addr: IN_ADDR { S_un: IN_ADDR_0 { S_addr: u32::from_ne_bytes(address.octets()) } },
+                    ipi_ifindex: 0,
+                };
+                self.write(IPPROTO_IP, IP_PKTINFO, info)
+            }
+            IpAddr::V6(address) => {
+                let info = IN6_PKTINFO {
+                    ipi6_addr: IN6_ADDR { u: IN6_ADDR_0 { Byte: address.octets() } },
+                    ipi6_ifindex: 0,
+                };
+                self.write(IPPROTO_IPV6, IPV6_PKTINFO, info)
+            }
+        }
+    }
+
+    fn write<T>(&mut self, level: i32, kind: i32, value: T) -> usize {
+        self.0.fill(0);
+        let header = CMSGHDR { cmsg_len: DATA_OFFSET + mem::size_of::<T>(), cmsg_level: level, cmsg_type: kind };
+        unsafe {
+            self.0.as_mut_ptr().cast::<CMSGHDR>().write_unaligned(header);
+            self.0.as_mut_ptr().add(DATA_OFFSET).cast::<T>().write_unaligned(value);
+        }
+        align(DATA_OFFSET + mem::size_of::<T>())
+    }
+
+    /// Finds the address that a received datagram was sent to, in the first `length` bytes, with the port of the
+    /// `local` address.
+    pub(crate) fn destination(&self, length: usize, local: SocketAddr) -> Option<SocketAddr> {
+        let length = length.min(self.0.len());
+        let mut offset = 0;
+        while offset + DATA_OFFSET <= length {
+            let header = unsafe { self.0.as_ptr().add(offset).cast::<CMSGHDR>().read_unaligned() };
+            if header.cmsg_len < DATA_OFFSET || offset + header.cmsg_len > length {
+                return None;
+            }
+            let data = unsafe { self.0.as_ptr().add(offset + DATA_OFFSET) };
+            let address = match (header.cmsg_level, header.cmsg_type) {
+                (IPPROTO_IP, IP_PKTINFO) if header.cmsg_len >= DATA_OFFSET + mem::size_of::<IN_PKTINFO>() => {
+                    let info = unsafe { data.cast::<IN_PKTINFO>().read_unaligned() };
+                    Some(IpAddr::V4(Ipv4Addr::from(unsafe { info.ipi_addr.S_un.S_addr }.to_ne_bytes())))
+                }
+                (IPPROTO_IPV6, IPV6_PKTINFO) if header.cmsg_len >= DATA_OFFSET + mem::size_of::<IN6_PKTINFO>() => {
+                    let info = unsafe { data.cast::<IN6_PKTINFO>().read_unaligned() };
+                    Some(IpAddr::V6(Ipv6Addr::from(unsafe { info.ipi6_addr.u.Byte })))
+                }
+                _ => None,
+            };
+            if let Some(address) = address {
+                let address = match (address, local) {
+                    (IpAddr::V4(address), SocketAddr::V6(_)) => IpAddr::V6(address.to_ipv6_mapped()),
+                    _ => address,
+                };
+                return Some(SocketAddr::new(address, local.port()));
+            }
+            offset += align(header.cmsg_len);
+        }
+        None
+    }
 }
 
 fn disable_connection_reset(socket: &Socket) -> io::Result<()> {

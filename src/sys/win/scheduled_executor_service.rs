@@ -236,9 +236,10 @@ mod tests {
         let mut event = on_success(&mut manager, &receiver);
         assert_eq!(event.opcode(), Event::RECEIVE);
         assert_eq!(event.result(), 0);
-        let message = event.take_message().unwrap();
+        let message = event.take_message(address).unwrap();
         assert_eq!(&message.data()[..], b"ping");
         assert_eq!(message.address(), client.local_addr().unwrap());
+        assert_eq!(message.local_address(), Some(address));
     }
 
     #[test]
@@ -251,7 +252,7 @@ mod tests {
 
         client.send_to(b"hello world", address).unwrap();
 
-        let message = on_success(&mut manager, &receiver).take_message().unwrap();
+        let message = on_success(&mut manager, &receiver).take_message(address).unwrap();
         assert_eq!(&message.data()[..], b"hell");
     }
 
