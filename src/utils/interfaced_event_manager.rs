@@ -18,7 +18,7 @@ use crate::entities::channel::concrete::ThreadChannel;
 use crate::entities::channel::middleman::DatagramChannel;
 use crate::events::channel::update::ChannelUpdateSlowmodeEvent;
 use crate::events::channel::{ChannelDisconnectEvent, ChannelReadyEvent, ChannelTimeoutEvent};
-use crate::events::Sealed;
+use crate::events::{ErrorEvent, Sealed};
 use crate::hooks::ListenerAdapter;
 use crate::requests::{Command, CommandQueue, Parent};
 use crate::utils::Buffer;
@@ -86,6 +86,10 @@ where
             ChannelDisconnectEvent::IDENTIFIER => self.listener.on_channel_disconnect(&mut self.channel).await,
             ChannelUpdateSlowmodeEvent::IDENTIFIER => self.listener.on_channel_update_slowmode(&mut self.channel).await,
             ChannelTimeoutEvent::IDENTIFIER => self.listener.on_channel_timeout(&mut self.channel).await,
+            ErrorEvent::IDENTIFIER => match (event as Box<dyn Any>).downcast::<ErrorEvent>() {
+                Ok(event) => self.listener.on_error(&mut self.channel, *event).await,
+                Err(_) => Ok(()),
+            },
             _ => match E::downcast(event) {
                 Ok(event) => self.listener.on_generic_event(&mut self.channel, event).await,
                 Err(event) => {

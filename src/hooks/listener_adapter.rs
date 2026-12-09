@@ -15,7 +15,7 @@
  */
 
 use crate::entities::channel::middleman::DatagramChannel;
-use crate::events::{GenericEvent, Sealed};
+use crate::events::{ErrorEvent, GenericEvent, Sealed};
 use crate::hooks::EventListener;
 use std::any::Any;
 use std::io;
@@ -75,6 +75,13 @@ pub trait ListenerAdapter<I: Any + Send, O: Any + Send, E: ?Sized + Sealed = dyn
     /// [AFK timeout]: crate::DefaultSocketManagerBuilder::set_afk_timeout
     async fn on_channel_timeout(&mut self, channel: &mut DatagramChannel<O, I>) -> io::Result<()> {
         channel.on_channel_timeout();
+        Ok(())
+    }
+
+    /// Handles the [`ErrorEvent`], which indicates that the socket of the channel reported an error, for example that
+    /// the remote side is unreachable.
+    async fn on_error(&mut self, channel: &mut DatagramChannel<O, I>, event: ErrorEvent) -> io::Result<()> {
+        channel.on_error(event);
         Ok(())
     }
 

@@ -80,7 +80,7 @@ impl DatagramSocketChannel {
         buffer.reuse(packet);
     }
 
-    fn send(&mut self) -> io::Result<bool> {
+    fn send(&mut self, manager: &mut ScheduledExecutorService) -> io::Result<bool> {
         if self.pending.is_empty() {
             self.next_packet();
             if self.pending.is_empty() {
@@ -96,13 +96,26 @@ impl DatagramSocketChannel {
             match data {
                 Ok(_) => {}
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(false),
-                Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {}
-                Err(error) => return Err(error),
+                Err(error) => self.unreachable(manager, error)?,
             }
-            self.channel.handle_response(packet.data().len());
-            self.pending.pop_front();
+            let length = self.pending.pop_front().map_or(0, |packet| packet.data().len());
+            self.channel.handle_response(length);
         }
         Ok(true)
+    }
+
+    /// Fires an [`ErrorEvent`](crate::events::ErrorEvent) for each datagram that could not be delivered, or returns
+    /// the `error` if it is not about one.
+    fn unreachable(&self, manager: &mut ScheduledExecutorService, error: io::Error) -> io::Result<()> {
+        #[cfg(target_os = "linux")]
+        if socket::receive_errors(&self.socket, |error, address| self.channel.error(manager, error, address)) {
+            return Ok(());
+        }
+        if !socket::is_unreachable(&error) {
+            return Err(error);
+        }
+        self.channel.error(manager, error, self.channel.socket_manager().remote_address());
+        Ok(())
     }
 
     fn read(&mut self, manager: &mut ScheduledExecutorService) -> io::Result<bool> {
@@ -116,10 +129,11 @@ impl DatagramSocketChannel {
                     .map(|(_, address, local_address)| (address, local_address, buffer.split()))
             };
             match data {
-                Err(error)
-                    if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::ConnectionRefused) =>
-                {
-                    break;
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) => {
+                    if self.unreachable(manager, error).is_err() {
+                        return Ok(false);
+                    }
                 }
                 Ok((address, local_address, content)) => {
                     self.channel.read(manager, Message::received(content, address, local_address));
@@ -130,7 +144,6 @@ impl DatagramSocketChannel {
                         break;
                     }
                 }
-                Err(_) => return Ok(false),
             }
         }
         self.execute(manager)
@@ -140,7 +153,7 @@ impl DatagramSocketChannel {
 impl SocketHandler for DatagramSocketChannel {
     fn execute(&mut self, manager: &mut ScheduledExecutorService) -> io::Result<bool> {
         self.channel.execute(manager);
-        while self.send()? {
+        while self.send(manager)? {
             self.channel.execute(manager);
         }
         if self.pending.is_empty() {
@@ -174,6 +187,10 @@ impl SocketHandler for DatagramSocketChannel {
 
     fn handle(&mut self, manager: &mut ScheduledExecutorService, completion: Completion) -> io::Result<bool> {
         let packet = completion?;
+        #[cfg(target_os = "linux")]
+        if packet.is_error() {
+            socket::receive_errors(&self.socket, |error, address| self.channel.error(manager, error, address));
+        }
         if packet.is_readable() {
             return self.read(manager);
         }

@@ -17,7 +17,7 @@
 use crate::entities::channel::mixin::middleman::DatagramChannelMixin;
 use crate::handle::event::Event;
 use crate::handle::uring::Message;
-use crate::handle::{Completion, SocketHandler};
+use crate::handle::{Completion, SocketHandler, socket};
 use crate::SocketManager;
 use crate::utils::concurrent::ScheduledExecutorService;
 use io_uring::opcode;
@@ -53,7 +53,21 @@ impl DatagramSocketChannel {
     }
 
     fn is_ignored(result: i32) -> bool {
-        [Errno::CONNREFUSED, Errno::CANCELED, Errno::INTR].iter().any(|error| result == -error.raw_os_error())
+        [Errno::CANCELED, Errno::INTR].iter().any(|error| result == -error.raw_os_error())
+    }
+
+    /// Fires an [`ErrorEvent`](crate::events::ErrorEvent) for each datagram that could not be delivered, or returns
+    /// `false` if the error of the `result` is not about one.
+    fn unreachable(&self, manager: &mut ScheduledExecutorService, result: i32) -> bool {
+        if socket::receive_errors(&self.socket, |error, address| self.channel.error(manager, error, address)) {
+            return true;
+        }
+        let error = io::Error::from_raw_os_error(-result);
+        if !socket::is_unreachable(&error) {
+            return false;
+        }
+        self.channel.error(manager, error, self.channel.socket_manager().remote_address());
+        true
     }
 
     fn next_packet(&mut self) {
@@ -123,20 +137,21 @@ impl SocketHandler for DatagramSocketChannel {
                             self.channel.read(manager, crate::Message::received(content, address, local_address));
                         }
                     }
-                } else if !Self::is_ignored(result) {
+                } else if !Self::is_ignored(result) && !self.unreachable(manager, result) {
                     return Ok(false);
                 }
             }
             opcode::SendMsg::CODE => {
                 self.sending -= 1;
+                let is_sent = result >= 0 || (!Self::is_ignored(result) && self.unreachable(manager, result));
                 if let Some(mut message) = packet.into_request::<Message>() {
                     let content = message.take_content();
                     manager.array.messages.push(message);
-                    if result >= 0 || result == -Errno::CONNREFUSED.raw_os_error() {
+                    if is_sent {
                         self.channel.handle_response(content.len());
                     }
                 }
-                if result < 0 && !Self::is_ignored(result) {
+                if !is_sent && !Self::is_ignored(result) {
                     return Ok(false);
                 }
             }

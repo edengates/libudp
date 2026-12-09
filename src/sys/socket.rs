@@ -56,12 +56,16 @@ pub(crate) fn datagram(config: &SocketConfig) -> io::Result<UdpSocket> {
     }
     if address.is_ipv6() {
         enable(&socket, libc::IPPROTO_IPV6, libc::IPV6_RECVPKTINFO)?;
+        #[cfg(target_os = "linux")]
+        enable(&socket, libc::IPPROTO_IPV6, libc::IPV6_RECVERR)?;
     }
     if address.is_ipv4() || cfg!(target_os = "linux") {
         #[cfg(not(target_os = "freebsd"))]
         enable(&socket, libc::IPPROTO_IP, libc::IP_PKTINFO)?;
         #[cfg(target_os = "freebsd")]
         enable(&socket, libc::IPPROTO_IP, libc::IP_RECVDSTADDR)?;
+        #[cfg(target_os = "linux")]
+        enable(&socket, libc::IPPROTO_IP, libc::IP_RECVERR)?;
     }
     if config.is_broadcast_enabled() {
         socket.set_broadcast(true)?;
@@ -98,11 +102,11 @@ fn enable(socket: &Socket, level: c_int, name: c_int) -> io::Result<()> {
 
 /// The control messages of one datagram, aligned like a `cmsghdr`.
 #[repr(C, align(8))]
-pub(crate) struct Control([u8; 64]);
+pub(crate) struct Control([u8; 128]);
 
 impl Control {
     pub(crate) fn new() -> Self {
-        Self([0; 64])
+        Self([0; 128])
     }
 
     pub(crate) fn as_mut_ptr(&mut self) -> *mut libc::c_void {
@@ -217,6 +221,51 @@ pub(crate) fn receive_from(
         let sender = unsafe { SockAddr::new(address, header.msg_namelen) };
         let sender = sender.as_socket().ok_or(io::ErrorKind::InvalidData)?;
         return Ok((length, sender, unsafe { destination(&header, local) }));
+    }
+}
+
+/// Whether the `error` tells that a sent datagram could not be delivered.
+pub(crate) fn is_unreachable(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::ConnectionRefused | io::ErrorKind::HostUnreachable | io::ErrorKind::NetworkUnreachable
+    )
+}
+
+/// Receives the errors that were reported for sent datagrams, each with the address the datagram was sent to.
+///
+/// Returns `false` if there were none.
+#[cfg(target_os = "linux")]
+pub(crate) fn receive_errors(socket: &impl AsRawFd, mut callback: impl FnMut(io::Error, Option<SocketAddr>)) -> bool {
+    let mut found = false;
+    loop {
+        let mut address = SockAddrStorage::zeroed();
+        let mut control = Control::new();
+        let mut header: libc::msghdr = unsafe { mem::zeroed() };
+        header.msg_name = (&raw mut address).cast();
+        header.msg_namelen = mem::size_of::<SockAddrStorage>() as libc::socklen_t;
+        header.msg_control = control.as_mut_ptr();
+        header.msg_controllen = mem::size_of::<Control>() as _;
+        let length = unsafe { libc::recvmsg(socket.as_raw_fd(), &mut header, libc::MSG_ERRQUEUE | libc::MSG_DONTWAIT) };
+        if length < 0 {
+            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return found;
+        }
+        let address = unsafe { SockAddr::new(address, header.msg_namelen) }.as_socket();
+        let mut message = unsafe { libc::CMSG_FIRSTHDR(&header) };
+        while let Some(control) = unsafe { message.as_ref() } {
+            if matches!(
+                (control.cmsg_level, control.cmsg_type),
+                (libc::IPPROTO_IP, libc::IP_RECVERR) | (libc::IPPROTO_IPV6, libc::IPV6_RECVERR)
+            ) {
+                let error = unsafe { libc::CMSG_DATA(control).cast::<libc::sock_extended_err>().read_unaligned() };
+                found = true;
+                callback(io::Error::from_raw_os_error(error.ee_errno as i32), address);
+            }
+            message = unsafe { libc::CMSG_NXTHDR(&header, message) };
+        }
     }
 }
 

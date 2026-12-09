@@ -21,11 +21,10 @@ use crate::utils::concurrent::ScheduledExecutorService;
 use crate::{Message, SocketManager};
 use std::collections::VecDeque;
 use std::io;
-use std::net::UdpSocket;
+use std::net::{SocketAddr, UdpSocket};
 use std::os::windows::io::AsSocket;
 use std::rc::Rc;
-use windows_sys::Win32::Foundation::{ERROR_OPERATION_ABORTED, ERROR_PORT_UNREACHABLE};
-use windows_sys::Win32::Networking::WinSock::{WSAECONNREFUSED, WSAECONNRESET};
+use windows_sys::Win32::Foundation::ERROR_OPERATION_ABORTED;
 
 pub struct DatagramSocketChannel {
     socket: UdpSocket,
@@ -52,7 +51,27 @@ impl DatagramSocketChannel {
     }
 
     fn is_ignored(result: i32) -> bool {
-        [ERROR_OPERATION_ABORTED as i32, ERROR_PORT_UNREACHABLE as i32, WSAECONNREFUSED, WSAECONNRESET].contains(&result)
+        result == ERROR_OPERATION_ABORTED as i32
+    }
+
+    /// Fires an [`ErrorEvent`](crate::events::ErrorEvent) for a datagram that could not be delivered, or returns the
+    /// `error` if it is not about one.
+    fn unreachable(
+        &self,
+        manager: &mut ScheduledExecutorService,
+        error: io::Error,
+        address: Option<SocketAddr>,
+    ) -> io::Result<()> {
+        let error = match error.kind() {
+            io::ErrorKind::ConnectionReset => io::Error::new(io::ErrorKind::ConnectionRefused, error),
+            io::ErrorKind::ConnectionRefused | io::ErrorKind::HostUnreachable | io::ErrorKind::NetworkUnreachable => {
+                error
+            }
+            _ => return Err(error),
+        };
+        let address = address.or(self.channel.socket_manager().remote_address());
+        self.channel.error(manager, error, address);
+        Ok(())
     }
 
     fn next_packet(&mut self) {
@@ -84,8 +103,10 @@ impl SocketHandler for DatagramSocketChannel {
         };
         if !self.channel.is_connected() && is_open && !is_deafened {
             while self.receiving < limit {
-                manager.receive_from(&self.socket, self.channel.socket_manager().buffer_size())?;
-                self.receiving += 1;
+                match manager.receive_from(&self.socket, self.channel.socket_manager().buffer_size()) {
+                    Ok(()) => self.receiving += 1,
+                    Err(error) => self.unreachable(manager, error, None)?,
+                }
             }
         }
         let is_sending = self.sending > 0 || !self.pending.is_empty();
@@ -120,16 +141,29 @@ impl SocketHandler for DatagramSocketChannel {
                         self.channel.read(manager, message);
                     }
                 } else if !Self::is_ignored(result) {
-                    return Ok(false);
+                    let error = event.take_error();
+                    manager.array.events.push(event);
+                    if let Some((error, address)) = error {
+                        if self.unreachable(manager, error, address).is_err() {
+                            return Ok(false);
+                        }
+                    }
                 }
             }
             Event::SEND => {
                 self.sending -= 1;
-                if result == 0 || Self::is_ignored(result) {
+                let is_sent = result == 0
+                    || match event.take_error() {
+                        Some((error, _)) if !Self::is_ignored(result) => {
+                            self.unreachable(manager, error, None).is_ok()
+                        }
+                        _ => false,
+                    };
+                if is_sent {
                     self.channel.handle_response(event.size());
                 }
                 manager.array.events.push(event);
-                if result != 0 && !Self::is_ignored(result) {
+                if !is_sent && !Self::is_ignored(result) {
                     return Ok(false);
                 }
             }

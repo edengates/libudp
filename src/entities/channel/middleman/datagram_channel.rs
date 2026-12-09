@@ -20,7 +20,7 @@ use crate::entities::channel::concrete::ThreadChannel;
 use crate::events::channel::update::ChannelUpdateSlowmodeEvent;
 use crate::events::channel::{ChannelDisconnectEvent, ChannelReadyEvent, ChannelTimeoutEvent};
 use crate::events::message::MessageReceivedEvent;
-use crate::events::{Event, GenericEvent};
+use crate::events::{ErrorEvent, Event, GenericEvent};
 use crate::requests::sockactions::MessageCreateAction;
 use crate::requests::{Command, Parent, WriteCompletion, send};
 use crate::utils::Buffer;
@@ -140,6 +140,11 @@ impl<N, P> DatagramChannel<N, P> {
     /// [AFK timeout]: crate::DefaultSocketManagerBuilder::set_afk_timeout
     pub fn on_channel_timeout(&mut self) {
         self.handle(ChannelTimeoutEvent);
+    }
+
+    /// Handles the provided [`ErrorEvent`] with the next listener.
+    pub fn on_error(&mut self, event: ErrorEvent) {
+        self.handle(event);
     }
 
     /// Handles the provided user defined [`GenericEvent`] with the next listener.

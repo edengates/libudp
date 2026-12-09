@@ -24,7 +24,7 @@ use std::ptr;
 use std::sync::OnceLock;
 use windows_sys::Win32::Networking::WinSock::{
     CMSGHDR, IN_ADDR, IN_ADDR_0, IN_PKTINFO, IN6_ADDR, IN6_ADDR_0, IN6_PKTINFO, IP_PKTINFO, IPPROTO_IP, IPPROTO_IPV6,
-    IPV6_PKTINFO, LPFN_WSARECVMSG, SIO_GET_EXTENSION_FUNCTION_POINTER, SIO_UDP_CONNRESET, SOCKET, SOCKET_ERROR,
+    IPV6_PKTINFO, LPFN_WSARECVMSG, SIO_GET_EXTENSION_FUNCTION_POINTER, SOCKET, SOCKET_ERROR,
     SOL_SOCKET, SO_EXCLUSIVEADDRUSE, WSABUF, WSAGetLastError, WSAID_WSARECVMSG, WSAIoctl, setsockopt,
 };
 
@@ -53,7 +53,6 @@ pub(crate) fn datagram(config: &SocketConfig) -> io::Result<UdpSocket> {
     if let Some(size) = config.send_buffer_size() {
         socket.set_send_buffer_size(size)?;
     }
-    disable_connection_reset(&socket)?;
     socket.bind(&SockAddr::from(address))?;
     if let Some(remote_address) = config.remote_address() {
         socket.connect(&SockAddr::from(remote_address))?;
@@ -184,25 +183,6 @@ impl Control {
         }
         None
     }
-}
-
-fn disable_connection_reset(socket: &Socket) -> io::Result<()> {
-    let enable = 0u32;
-    let mut returned = 0;
-    let data = unsafe {
-        WSAIoctl(
-            socket.as_raw_socket() as SOCKET,
-            SIO_UDP_CONNRESET,
-            (&enable as *const u32).cast(),
-            size_of::<u32>() as u32,
-            ptr::null_mut(),
-            0,
-            &mut returned,
-            ptr::null_mut(),
-            None,
-        )
-    };
-    if data == SOCKET_ERROR { Err(last_error()) } else { Ok(()) }
 }
 
 pub(crate) fn last_error() -> io::Error {

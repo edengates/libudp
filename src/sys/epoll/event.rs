@@ -34,4 +34,8 @@ impl Event {
     pub fn is_writable(&self) -> bool {
         self.flags.intersects(EventFlags::ERR | EventFlags::OUT)
     }
+
+    pub(crate) fn is_error(&self) -> bool {
+        self.flags.contains(EventFlags::ERR)
+    }
 }

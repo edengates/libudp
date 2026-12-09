@@ -92,6 +92,10 @@ mod linux {
             pub fn is_writable(&self) -> bool {
                 matches!(self, Self::Epoll(packet) if packet.is_writable())
             }
+
+            pub(crate) fn is_error(&self) -> bool {
+                matches!(self, Self::Epoll(packet) if packet.is_error())
+            }
         }
     }
 
