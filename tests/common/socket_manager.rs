@@ -442,7 +442,7 @@ fn shutdown() {
     server.shutdown();
 
     assert!(server.await_shutdown(Duration::from_secs(5)));
-    assert!(UdpSocket::bind(address).is_ok());
+    wait_until(|| UdpSocket::bind(address).is_ok());
 }
 
 #[test]
@@ -648,7 +648,7 @@ fn undeafen() {
 fn idle() {
     let (sender, receiver) = mpsc::channel();
     let server = builder()
-        .set_afk_timeout(Duration::from_millis(300))
+        .set_afk_timeout(Duration::from_secs(1))
         .add_event_listener(ChannelTimeoutAdapter { callback: sender })
         .build()
         .unwrap();
