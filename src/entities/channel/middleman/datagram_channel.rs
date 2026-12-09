@@ -15,7 +15,7 @@
  */
 
 use crate::SocketManager;
-use crate::entities::ISnowflake;
+use crate::entities::Snowflake;
 use crate::entities::channel::concrete::ThreadChannel;
 use crate::events::channel::update::ChannelUpdateSlowmodeEvent;
 use crate::events::channel::{ChannelDisconnectEvent, ChannelReadyEvent, ChannelTimeoutEvent};
@@ -247,7 +247,7 @@ impl<N, P> DatagramChannel<N, P> {
     }
 }
 
-impl<N, P> ISnowflake for DatagramChannel<N, P> {
+impl<N, P> Snowflake for DatagramChannel<N, P> {
     fn id(&self) -> u64 {
         self.thread_channel.id()
     }

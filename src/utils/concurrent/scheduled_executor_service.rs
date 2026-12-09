@@ -432,7 +432,7 @@ impl ScheduledExecutorService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entities::ISnowflake;
+    use crate::entities::Snowflake;
     use crate::handle::Completion;
     use crate::utils::concurrent::CompletableFuture;
     use std::cell::Cell;

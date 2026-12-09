@@ -15,7 +15,7 @@
  */
 
 use bytes::BytesMut;
-use libudp::entities::ISnowflake;
+use libudp::entities::Snowflake;
 use libudp::entities::channel::concrete::ThreadChannel;
 use libudp::entities::channel::middleman::DatagramChannel;
 use libudp::hooks::{EventListener, ListenerAdapter};
