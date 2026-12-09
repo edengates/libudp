@@ -26,6 +26,8 @@
 //! [`ListenerAdapter`]: crate::hooks::ListenerAdapter
 //! [`ChannelReadyEvent`]: channel::ChannelReadyEvent
 pub mod channel;
+mod error_event;
+pub use error_event::ErrorEvent;
 mod event;
 pub(crate) use event::Event;
 mod generic_event;

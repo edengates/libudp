@@ -17,7 +17,7 @@
 use crate::entities::Snowflake;
 use crate::entities::channel::concrete::ThreadChannel;
 use crate::entities::channel::mixin::ChannelMixin;
-use crate::events::Event;
+use crate::events::{ErrorEvent, Event};
 use crate::events::channel::update::ChannelUpdateSlowmodeEvent;
 use crate::events::channel::{ChannelDisconnectEvent, ChannelReadyEvent, ChannelTimeoutEvent};
 use crate::events::message::MessageReceivedEvent;
@@ -27,6 +27,8 @@ use crate::utils::{EventManagerProxy, EventQueue, Payload};
 use crate::{Message, SocketManager};
 use std::any::Any;
 use std::cell::{Cell, RefCell};
+use std::io;
+use std::net::SocketAddr;
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -106,6 +108,10 @@ impl DatagramChannelMixin {
         }
         self.events.borrow_mut().push_back(Payload::Message(MessageReceivedEvent::new(message)));
         self.wake(manager);
+    }
+
+    pub(crate) fn error(self: &Rc<Self>, manager: &mut ScheduledExecutorService, error: io::Error, address: Option<SocketAddr>) {
+        self.handle_event(manager, ErrorEvent::new(error, address));
     }
 
     pub(crate) fn handle_response(&self, size: usize) {

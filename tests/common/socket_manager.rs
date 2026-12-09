@@ -18,6 +18,7 @@ use bytes::BytesMut;
 use libudp::entities::Snowflake;
 use libudp::entities::channel::concrete::ThreadChannel;
 use libudp::entities::channel::middleman::DatagramChannel;
+use libudp::events::ErrorEvent;
 use libudp::hooks::{EventListener, ListenerAdapter};
 use libudp::requests::sockactions::SocketAction;
 use libudp::utils::concurrent::{self, CompletableFuture};
@@ -56,6 +57,33 @@ impl ListenerAdapter<Message, Message> for LocalAddressAdapter {
     async fn on_message_received(&mut self, channel: &mut DatagramChannel<Message, Message>, message: Message) -> io::Result<()> {
         self.callback.send(message.local_address()).ok();
         channel.send_message(message).complete()
+    }
+
+    async fn write(&mut self, channel: &mut DatagramChannel<Message, Message>, message: Message) -> io::Result<()> {
+        channel.write(message)
+    }
+}
+
+#[derive(Clone)]
+struct ErrorAdapter {
+    address: SocketAddr,
+    callback: Sender<(io::ErrorKind, Option<SocketAddr>)>,
+}
+
+impl EventListener<Message, Message> for ErrorAdapter {}
+
+impl ListenerAdapter<Message, Message> for ErrorAdapter {
+    async fn on_ready(&mut self, channel: &mut DatagramChannel<Message, Message>) -> io::Result<()> {
+        channel.send_message(message(b"ping", self.address)).complete()
+    }
+
+    async fn on_error(&mut self, _channel: &mut DatagramChannel<Message, Message>, event: ErrorEvent) -> io::Result<()> {
+        self.callback.send((event.error().kind(), event.address())).ok();
+        Ok(())
+    }
+
+    async fn on_message_received(&mut self, _channel: &mut DatagramChannel<Message, Message>, _message: Message) -> io::Result<()> {
+        Ok(())
     }
 
     async fn write(&mut self, channel: &mut DatagramChannel<Message, Message>, message: Message) -> io::Result<()> {
@@ -718,6 +746,35 @@ fn refused() {
 #[test]
 fn handler() {
     assert!(DefaultSocketManagerBuilder::new().build().is_err());
+}
+
+#[test]
+fn unreachable_remote() {
+    // Nothing listens on the address, as the socket is gone
+    let address = client().local_addr().unwrap();
+    let (sender, receiver) = mpsc::channel();
+    let _server = builder()
+        .set_remote_address(address)
+        .add_event_listener(ErrorAdapter { address, callback: sender })
+        .build()
+        .unwrap();
+
+    let (kind, remote_address) = receiver.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(kind, io::ErrorKind::ConnectionRefused);
+    assert_eq!(remote_address, Some(address));
+}
+
+#[test]
+#[cfg(any(target_os = "linux", windows))]
+fn unreachable() {
+    let address = client().local_addr().unwrap();
+    let (sender, receiver) = mpsc::channel();
+    let _server = manager(ErrorAdapter { address, callback: sender });
+
+    let (kind, remote_address) = receiver.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(kind, io::ErrorKind::ConnectionRefused);
+    // Windows does not tell the address on a socket that is not connected
+    assert_eq!(remote_address, cfg!(target_os = "linux").then_some(address));
 }
 
 #[test]

@@ -45,6 +45,7 @@ pub struct Event {
     control_length: usize,
     opcode: u32,
     result: i32,
+    error: Option<io::Error>,
 }
 
 impl Event {
@@ -90,6 +91,7 @@ impl Event {
             control_length: 0,
             opcode,
             result: 0,
+            error: None,
         };
         match event {
             Some(mut event) => {
@@ -108,6 +110,13 @@ impl Event {
         self.result
     }
 
+    /// Takes the error that the operation failed with, with the address of the remote side if Windows tells it.
+    pub(crate) fn take_error(&mut self) -> Option<(io::Error, Option<SocketAddr>)> {
+        let error = self.error.take()?;
+        let storage = mem::replace(&mut self.address, SockAddrStorage::zeroed());
+        let address = unsafe { SockAddr::new(storage, self.message.namelen) }.as_socket();
+        Some((error, address))
+    }
 
     pub(crate) fn size(&self) -> usize {
         self.content.len()
@@ -176,9 +185,10 @@ impl Event {
 
     pub(crate) fn from_completion(completion: Completion) -> io::Result<Box<Self>> {
         let (mut event, length, error) = completion.into_parts::<Self>()?;
-        if let Some(code) = error.as_ref().and_then(io::Error::raw_os_error) {
-            if code != ERROR_MORE_DATA as i32 {
-                event.result = code;
+        if let Some(error) = error {
+            if error.raw_os_error() != Some(ERROR_MORE_DATA as i32) {
+                event.result = error.raw_os_error().unwrap_or(SOCKET_ERROR);
+                event.error = Some(error);
                 return Ok(event);
             }
         }
