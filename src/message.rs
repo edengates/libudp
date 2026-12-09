@@ -40,8 +40,8 @@ impl Message {
     /// Sets the local address of this message, the address it is sent from.
     ///
     /// On a socket that is bound to a wildcard address, a reply should be sent from the
-    /// [`local_address`](Self::local_address) of the message it replies to. Ignored on a socket that is connected to
-    /// a remote address.
+    /// [`local_address`](Self::local_address) of the message it replies to. Ignored on a socket that is bound to a
+    /// specific address or connected to a remote address.
     pub fn set_local_address(mut self, address: SocketAddr) -> Self {
         self.local_address = Some(address);
         self
