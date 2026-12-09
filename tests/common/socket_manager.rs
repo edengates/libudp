@@ -20,6 +20,7 @@ use libudp::entities::channel::concrete::ThreadChannel;
 use libudp::entities::channel::middleman::DatagramChannel;
 use libudp::hooks::{EventListener, ListenerAdapter};
 use libudp::requests::sockactions::SocketAction;
+use libudp::utils::concurrent::{self, CompletableFuture};
 use libudp::{DefaultSocketManagerBuilder, Message, SocketManager};
 use std::io;
 use std::net::{SocketAddr, UdpSocket};
@@ -252,6 +253,39 @@ impl ListenerAdapter<Message, Message> for ChannelUpdateSlowmodeAdapter {
 
     async fn on_channel_update_slowmode(&mut self, channel: &mut DatagramChannel<Message, Message>) -> io::Result<()> {
         self.callback.send(channel.is_locked()).ok();
+        Ok(())
+    }
+
+    async fn write(&mut self, channel: &mut DatagramChannel<Message, Message>, message: Message) -> io::Result<()> {
+        channel.write(message)
+    }
+}
+
+#[derive(Clone)]
+struct EnqueueAdapter {
+    callback: Sender<bool>,
+}
+
+impl EventListener<Message, Message> for EnqueueAdapter {}
+
+impl ListenerAdapter<Message, Message> for EnqueueAdapter {
+    async fn on_ready(&mut self, _channel: &mut DatagramChannel<Message, Message>) -> io::Result<()> {
+        let callback = self.callback.clone();
+        let future = CompletableFuture::new();
+        let thread = thread::current().id();
+        concurrent::enqueue({
+            let future = future.clone();
+            async move {
+                future.await.ok();
+                callback.send(thread::current().id() == thread).ok();
+            }
+        })?;
+        thread::spawn(move || future.complete(()));
+        Ok(())
+    }
+
+    async fn on_message_received(&mut self, channel: &mut DatagramChannel<Message, Message>, message: Message) -> io::Result<()> {
+        channel.on_message_received(message);
         Ok(())
     }
 
@@ -503,6 +537,14 @@ fn thread_queue() {
 
     assert!(results.recv_timeout(Duration::from_secs(5)).unwrap().is_ok());
     assert_eq!(receive(&client).0, b"ping");
+}
+
+#[test]
+fn enqueue() {
+    let (sender, receiver) = mpsc::channel();
+    let _server = manager(EnqueueAdapter { callback: sender });
+
+    assert!(receiver.recv_timeout(Duration::from_secs(5)).unwrap());
 }
 
 #[test]
