@@ -609,12 +609,12 @@ fn channel_cache() {
 
     assert_eq!(server.channel_cache().len(), 1);
     assert_eq!(server.channels::<Message, Message>().len(), 1);
-    assert!(server.get_channel_by_id::<Message, Message>(channel.id()).is_some());
-    assert!(server.get_channel_by_id::<String, String>(channel.id()).is_none());
+    assert!(server.channel_by_id::<Message, Message>(channel.id()).is_some());
+    assert!(server.channel_by_id::<String, String>(channel.id()).is_none());
 
     channel.close().unwrap();
     wait_until(|| server.channel_cache().is_empty());
-    assert!(server.get_channel_by_id::<Message, Message>(channel.id()).is_none());
+    assert!(server.channel_by_id::<Message, Message>(channel.id()).is_none());
 }
 
 #[test]
