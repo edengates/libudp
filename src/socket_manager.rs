@@ -215,5 +215,6 @@ impl SocketManager {
 }
 
 pub(crate) fn sync(data: Receiver<io::Result<()>>) -> io::Result<()> {
-    data.recv().map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?
+    data.recv()
+        .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?
 }

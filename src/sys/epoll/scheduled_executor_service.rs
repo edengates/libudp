@@ -17,14 +17,17 @@
 use crate::handle::epoll::CompletionService;
 use crate::handle::epoll::event;
 use crate::handle::event::Event;
-use crate::utils::concurrent::{ScheduledExecutorService, DISPATCH, SHUTDOWN};
+use crate::utils::concurrent::{DISPATCH, SHUTDOWN, ScheduledExecutorService};
 use rustix::event::epoll::{self, EventFlags};
 use rustix::io::Errno;
 use std::io;
 use std::mem;
 use std::os::fd::AsFd;
 
-pub(crate) fn run_worker(manager: &mut ScheduledExecutorService, port: &CompletionService) -> io::Result<()> {
+pub(crate) fn run_worker(
+    manager: &mut ScheduledExecutorService,
+    port: &CompletionService,
+) -> io::Result<()> {
     let mut entries = mem::take(&mut manager.array.entries);
     let data = port.poll(&mut entries, manager.queue.timeout());
     if let Ok(count) = data {
@@ -36,7 +39,12 @@ pub(crate) fn run_worker(manager: &mut ScheduledExecutorService, port: &Completi
     data.map(|_| ())
 }
 
-pub(crate) fn submit<S: AsFd>(port: &CompletionService, id: usize, socket: &S, flags: u32) -> io::Result<()> {
+pub(crate) fn submit<S: AsFd>(
+    port: &CompletionService,
+    id: usize,
+    socket: &S,
+    flags: u32,
+) -> io::Result<()> {
     if flags == 0 {
         // 0 means there is nothing to handle anymore, unregister the fd as otherwise
         // we might get notified forever because of EPOLLHUP / EPOLLERR.
@@ -44,7 +52,9 @@ pub(crate) fn submit<S: AsFd>(port: &CompletionService, id: usize, socket: &S, f
     }
     let flags = EventFlags::from_bits_retain(flags);
     match port.modify(socket, id, flags) {
-        Err(error) if error.raw_os_error() == Some(Errno::NOENT.raw_os_error()) => port.register(socket, id, flags),
+        Err(error) if error.raw_os_error() == Some(Errno::NOENT.raw_os_error()) => {
+            port.register(socket, id, flags)
+        }
         data => data,
     }
 }
@@ -55,7 +65,9 @@ fn handle(manager: &mut ScheduledExecutorService, entry: &epoll::Event) {
         SHUTDOWN => manager.is_shutdown = true,
         key => {
             let packet = Event::Epoll(event::Event::new(entry.flags));
-            manager.handle_event(key, |handle, manager| matches!(handle.handle(manager, Ok(packet)), Ok(true)));
+            manager.handle_event(key, |handle, manager| {
+                matches!(handle.handle(manager, Ok(packet)), Ok(true))
+            });
         }
     }
 }
@@ -82,10 +94,16 @@ mod tests {
 
         fn on_registered(&mut self, manager: &mut ScheduledExecutorService) -> io::Result<bool> {
             manager.submit(&self.socket, 0)?;
-            manager.submit(&self.socket, (EventFlags::IN | EventFlags::ET).bits()).map(|_| true)
+            manager
+                .submit(&self.socket, (EventFlags::IN | EventFlags::ET).bits())
+                .map(|_| true)
         }
 
-        fn handle(&mut self, _manager: &mut ScheduledExecutorService, data: io::Result<Event>) -> io::Result<bool> {
+        fn handle(
+            &mut self,
+            _manager: &mut ScheduledExecutorService,
+            data: io::Result<Event>,
+        ) -> io::Result<bool> {
             if let Event::Epoll(packet) = data? {
                 self.sender.send(packet.is_readable()).ok();
             }
@@ -105,9 +123,14 @@ mod tests {
         let (sender, receiver) = mpsc::channel();
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
         let address = socket.local_addr().unwrap();
-        manager.register(Box::new(ReceiveChannel { socket, sender })).unwrap();
+        manager
+            .register(Box::new(ReceiveChannel { socket, sender }))
+            .unwrap();
 
-        UdpSocket::bind("127.0.0.1:0").unwrap().send_to(b"ping", address).unwrap();
+        UdpSocket::bind("127.0.0.1:0")
+            .unwrap()
+            .send_to(b"ping", address)
+            .unwrap();
         manager.schedule(Duration::from_secs(5), |_| ());
         manager.run_worker().unwrap();
         assert!(receiver.try_recv().unwrap());

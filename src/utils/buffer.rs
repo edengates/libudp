@@ -39,7 +39,12 @@ impl Buffer {
         self.slowmode = slowmode;
     }
 
-    pub fn write(&mut self, message: Message, threshold: usize, large_threshold: usize) -> io::Result<()> {
+    pub fn write(
+        &mut self,
+        message: Message,
+        threshold: usize,
+        large_threshold: usize,
+    ) -> io::Result<()> {
         if self.closed {
             return Err(io::ErrorKind::NotConnected.into());
         }
@@ -119,9 +124,13 @@ mod tests {
     #[test]
     fn slowmode() {
         let mut buffer = Buffer::default();
-        buffer.write(message(40 * 1024), 32 * 1024, 64 * 1024).unwrap();
+        buffer
+            .write(message(40 * 1024), 32 * 1024, 64 * 1024)
+            .unwrap();
         assert!(!buffer.is_slowmode());
-        buffer.write(message(40 * 1024), 32 * 1024, 64 * 1024).unwrap();
+        buffer
+            .write(message(40 * 1024), 32 * 1024, 64 * 1024)
+            .unwrap();
         assert!(buffer.is_slowmode());
         assert!(buffer.take_slowmode_change());
         assert_eq!(buffer.bytes_queued(), 80 * 1024);

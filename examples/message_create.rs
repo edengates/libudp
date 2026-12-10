@@ -35,7 +35,10 @@ impl EventListener<Message, Message> for MessageCreateExample {}
 impl ListenerAdapter<Message, Message> for MessageCreateExample {
     // This overrides the method called on_ready in the ListenerAdapter trait
     // It gets called once the socket is bound
-    async fn on_ready(&mut self, channel: &mut DatagramChannel<Message, Message>) -> io::Result<()> {
+    async fn on_ready(
+        &mut self,
+        channel: &mut DatagramChannel<Message, Message>,
+    ) -> io::Result<()> {
         // send_message(...) creates a MessageCreateAction, nothing is sent until you queue it
         // queue(...) sends the message to the next listener, or to the socket if there is none, and calls one of the
         // callbacks with the result. They run after on_ready has returned, so they can not borrow self: clone what
@@ -49,7 +52,11 @@ impl ListenerAdapter<Message, Message> for MessageCreateExample {
     }
 
     // Gets called for every reply of the address, this one prints it and closes the channel
-    async fn on_message_received(&mut self, channel: &mut DatagramChannel<Message, Message>, message: Message) -> io::Result<()> {
+    async fn on_message_received(
+        &mut self,
+        channel: &mut DatagramChannel<Message, Message>,
+        message: Message,
+    ) -> io::Result<()> {
         println!("[reply] {}", String::from_utf8_lossy(message.data()));
         channel.close();
         Ok(())
@@ -57,7 +64,11 @@ impl ListenerAdapter<Message, Message> for MessageCreateExample {
 
     // This overrides the method called write in the ListenerAdapter trait
     // It handles every message sent by the next listener, this one passes it on to the socket unchanged
-    async fn write(&mut self, channel: &mut DatagramChannel<Message, Message>, message: Message) -> io::Result<()> {
+    async fn write(
+        &mut self,
+        channel: &mut DatagramChannel<Message, Message>,
+        message: Message,
+    ) -> io::Result<()> {
         channel.write(message)
     }
 }

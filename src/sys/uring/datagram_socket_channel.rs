@@ -14,11 +14,11 @@
  * limitations under the License.
  */
 
+use crate::SocketManager;
 use crate::entities::channel::mixin::middleman::DatagramChannelMixin;
 use crate::handle::event::Event;
 use crate::handle::uring::Message;
 use crate::handle::{Completion, SocketHandler, socket};
-use crate::SocketManager;
 use crate::utils::concurrent::ScheduledExecutorService;
 use io_uring::opcode;
 use rustix::io::Errno;
@@ -53,20 +53,28 @@ impl DatagramSocketChannel {
     }
 
     fn is_ignored(result: i32) -> bool {
-        [Errno::CANCELED, Errno::INTR].iter().any(|error| result == -error.raw_os_error())
+        [Errno::CANCELED, Errno::INTR]
+            .iter()
+            .any(|error| result == -error.raw_os_error())
     }
 
     /// Fires an [`ErrorEvent`](crate::events::ErrorEvent) for each datagram that could not be delivered, or returns
     /// `false` if the error of the `result` is not about one.
     fn unreachable(&self, manager: &mut ScheduledExecutorService, result: i32) -> bool {
-        if socket::receive_errors(&self.socket, |error, address| self.channel.error(manager, error, address)) {
+        if socket::receive_errors(&self.socket, |error, address| {
+            self.channel.error(manager, error, address)
+        }) {
             return true;
         }
         let error = io::Error::from_raw_os_error(-result);
         if !socket::is_unreachable(&error) {
             return false;
         }
-        self.channel.error(manager, error, self.channel.socket_manager().remote_address());
+        self.channel.error(
+            manager,
+            error,
+            self.channel.socket_manager().remote_address(),
+        );
         true
     }
 
@@ -121,7 +129,11 @@ impl SocketHandler for DatagramSocketChannel {
         self.execute(manager)
     }
 
-    fn handle(&mut self, manager: &mut ScheduledExecutorService, completion: Completion) -> io::Result<bool> {
+    fn handle(
+        &mut self,
+        manager: &mut ScheduledExecutorService,
+        completion: Completion,
+    ) -> io::Result<bool> {
         let Ok(Event::IoUring(packet)) = completion else {
             return Ok(false);
         };
@@ -131,10 +143,16 @@ impl SocketHandler for DatagramSocketChannel {
                 self.receiving -= 1;
                 if result >= 0 {
                     if let Some(mut message) = packet.into_request::<Message>() {
-                        let data = message.complete(result as usize, self.channel.socket_manager().local_address());
+                        let data = message.complete(
+                            result as usize,
+                            self.channel.socket_manager().local_address(),
+                        );
                         manager.array.messages.push(message);
                         if let (content, Some(address), local_address) = data {
-                            self.channel.read(manager, crate::Message::received(content, address, local_address));
+                            self.channel.read(
+                                manager,
+                                crate::Message::received(content, address, local_address),
+                            );
                         }
                     }
                 } else if !Self::is_ignored(result) && !self.unreachable(manager, result) {
@@ -143,7 +161,8 @@ impl SocketHandler for DatagramSocketChannel {
             }
             opcode::SendMsg::CODE => {
                 self.sending -= 1;
-                let is_sent = result >= 0 || (!Self::is_ignored(result) && self.unreachable(manager, result));
+                let is_sent =
+                    result >= 0 || (!Self::is_ignored(result) && self.unreachable(manager, result));
                 if let Some(mut message) = packet.into_request::<Message>() {
                     let content = message.take_content();
                     manager.array.messages.push(message);
@@ -179,10 +198,10 @@ impl SocketHandler for DatagramSocketChannel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::handle::socket;
     use crate::DefaultSocketManagerBuilder;
     use crate::entities::channel::middleman::DatagramChannel;
     use crate::handle::CompletionService;
+    use crate::handle::socket;
     use crate::hooks::{EventListener, ListenerAdapter};
     use crate::requests::sockactions::SocketAction;
     use crate::utils::concurrent::{Dispatcher, ScheduledThreadPoolExecutor};
@@ -221,7 +240,8 @@ mod tests {
     }
 
     fn socket_manager(builder: DefaultSocketManagerBuilder) -> SocketManager {
-        let pool = ScheduledThreadPoolExecutor::with_factory(1, 64, CompletionService::epoll_factory());
+        let pool =
+            ScheduledThreadPoolExecutor::with_factory(1, 64, CompletionService::epoll_factory());
         builder
             .set_socket_pool(pool.unwrap())
             .set_local_address("127.0.0.1:0".parse().unwrap())
@@ -243,9 +263,15 @@ mod tests {
         }
     }
 
-    fn exchange(manager: &mut ScheduledExecutorService, client: UdpSocket, address: std::net::SocketAddr) {
+    fn exchange(
+        manager: &mut ScheduledExecutorService,
+        client: UdpSocket,
+        address: std::net::SocketAddr,
+    ) {
         let client = thread::spawn(move || {
-            client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
             for message in [&b"ping"[..], b"pong"] {
                 client.send_to(message, address).unwrap();
                 let mut data = [0; 16];
@@ -268,9 +294,15 @@ mod tests {
         let address = socket.local_addr().unwrap();
         let mut manager = manager();
         let socket_manager = socket_manager(DefaultSocketManagerBuilder::new());
-        manager.register(Box::new(DatagramSocketChannel::new(socket, socket_manager))).unwrap();
+        manager
+            .register(Box::new(DatagramSocketChannel::new(socket, socket_manager)))
+            .unwrap();
 
-        exchange(&mut manager, UdpSocket::bind("127.0.0.1:0").unwrap(), address);
+        exchange(
+            &mut manager,
+            UdpSocket::bind("127.0.0.1:0").unwrap(),
+            address,
+        );
         assert_eq!(manager.socket_count(), 1);
 
         manager.close();
@@ -281,11 +313,18 @@ mod tests {
     fn connected() {
         let client = UdpSocket::bind("127.0.0.1:0").unwrap();
         let remote_address = client.local_addr().unwrap();
-        let socket = socket::datagram(&SocketConfig { remote_address: Some(remote_address), ..config() }).unwrap();
+        let socket = socket::datagram(&SocketConfig {
+            remote_address: Some(remote_address),
+            ..config()
+        })
+        .unwrap();
         let address = socket.local_addr().unwrap();
         let mut manager = manager();
-        let socket_manager = socket_manager(DefaultSocketManagerBuilder::new().set_remote_address(remote_address));
-        manager.register(Box::new(DatagramSocketChannel::new(socket, socket_manager))).unwrap();
+        let socket_manager =
+            socket_manager(DefaultSocketManagerBuilder::new().set_remote_address(remote_address));
+        manager
+            .register(Box::new(DatagramSocketChannel::new(socket, socket_manager)))
+            .unwrap();
 
         exchange(&mut manager, client, address);
         manager.close();

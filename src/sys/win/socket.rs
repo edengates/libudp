@@ -23,16 +23,19 @@ use std::os::windows::io::AsRawSocket;
 use std::ptr;
 use std::sync::OnceLock;
 use windows_sys::Win32::Networking::WinSock::{
-    CMSGHDR, IN_ADDR, IN_ADDR_0, IN_PKTINFO, IN6_ADDR, IN6_ADDR_0, IN6_PKTINFO, IP_PKTINFO, IPPROTO_IP, IPPROTO_IPV6,
-    IPV6_PKTINFO, LPFN_WSARECVMSG, SIO_GET_EXTENSION_FUNCTION_POINTER, SOCKET, SOCKET_ERROR,
-    SOL_SOCKET, SO_EXCLUSIVEADDRUSE, WSABUF, WSAGetLastError, WSAID_WSARECVMSG, WSAIoctl, setsockopt,
+    CMSGHDR, IN_ADDR, IN_ADDR_0, IN_PKTINFO, IN6_ADDR, IN6_ADDR_0, IN6_PKTINFO, IP_PKTINFO,
+    IPPROTO_IP, IPPROTO_IPV6, IPV6_PKTINFO, LPFN_WSARECVMSG, SIO_GET_EXTENSION_FUNCTION_POINTER,
+    SO_EXCLUSIVEADDRUSE, SOCKET, SOCKET_ERROR, SOL_SOCKET, WSABUF, WSAGetLastError,
+    WSAID_WSARECVMSG, WSAIoctl, setsockopt,
 };
 
 pub(crate) fn datagram(config: &SocketConfig) -> io::Result<UdpSocket> {
-    let address = config.local_address().unwrap_or_else(|| match config.remote_address() {
-        Some(SocketAddr::V6(_)) => SocketAddr::new(Ipv6Addr::UNSPECIFIED.into(), 0),
-        _ => SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), 0),
-    });
+    let address = config
+        .local_address()
+        .unwrap_or_else(|| match config.remote_address() {
+            Some(SocketAddr::V6(_)) => SocketAddr::new(Ipv6Addr::UNSPECIFIED.into(), 0),
+            _ => SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), 0),
+        });
     let socket = Socket::new(Domain::for_address(address), Type::DGRAM, None)?;
     if config.is_address_shared() {
         socket.set_reuse_address(true)?;
@@ -74,7 +77,11 @@ fn set_option(socket: &Socket, level: i32, name: i32, value: i32) -> io::Result<
             size_of::<i32>() as i32,
         )
     };
-    if data == SOCKET_ERROR { Err(last_error()) } else { Ok(()) }
+    if data == SOCKET_ERROR {
+        Err(last_error())
+    } else {
+        Ok(())
+    }
 }
 
 /// The `WSARecvMsg` extension function, which is found once from the first socket that receives a message.
@@ -117,7 +124,10 @@ impl Control {
     }
 
     pub(crate) fn buffer(&mut self, length: usize) -> WSABUF {
-        WSABUF { len: length as u32, buf: self.0.as_mut_ptr() }
+        WSABUF {
+            len: length as u32,
+            buf: self.0.as_mut_ptr(),
+        }
     }
 
     /// Writes the control message that sends a datagram from the `address`, returning its length.
@@ -125,14 +135,22 @@ impl Control {
         match address.ip().to_canonical() {
             IpAddr::V4(address) => {
                 let info = IN_PKTINFO {
-                    ipi_addr: IN_ADDR { S_un: IN_ADDR_0 { S_addr: u32::from_ne_bytes(address.octets()) } },
+                    ipi_addr: IN_ADDR {
+                        S_un: IN_ADDR_0 {
+                            S_addr: u32::from_ne_bytes(address.octets()),
+                        },
+                    },
                     ipi_ifindex: 0,
                 };
                 self.write(IPPROTO_IP, IP_PKTINFO, info)
             }
             IpAddr::V6(address) => {
                 let info = IN6_PKTINFO {
-                    ipi6_addr: IN6_ADDR { u: IN6_ADDR_0 { Byte: address.octets() } },
+                    ipi6_addr: IN6_ADDR {
+                        u: IN6_ADDR_0 {
+                            Byte: address.octets(),
+                        },
+                    },
                     ipi6_ifindex: 0,
                 };
                 self.write(IPPROTO_IPV6, IPV6_PKTINFO, info)
@@ -142,10 +160,21 @@ impl Control {
 
     fn write<T>(&mut self, level: i32, kind: i32, value: T) -> usize {
         self.0.fill(0);
-        let header = CMSGHDR { cmsg_len: DATA_OFFSET + mem::size_of::<T>(), cmsg_level: level, cmsg_type: kind };
+        let header = CMSGHDR {
+            cmsg_len: DATA_OFFSET + mem::size_of::<T>(),
+            cmsg_level: level,
+            cmsg_type: kind,
+        };
         unsafe {
-            self.0.as_mut_ptr().cast::<CMSGHDR>().write_unaligned(header);
-            self.0.as_mut_ptr().add(DATA_OFFSET).cast::<T>().write_unaligned(value);
+            self.0
+                .as_mut_ptr()
+                .cast::<CMSGHDR>()
+                .write_unaligned(header);
+            self.0
+                .as_mut_ptr()
+                .add(DATA_OFFSET)
+                .cast::<T>()
+                .write_unaligned(value);
         }
         align(DATA_OFFSET + mem::size_of::<T>())
     }
@@ -156,17 +185,29 @@ impl Control {
         let length = length.min(self.0.len());
         let mut offset = 0;
         while offset + DATA_OFFSET <= length {
-            let header = unsafe { self.0.as_ptr().add(offset).cast::<CMSGHDR>().read_unaligned() };
+            let header = unsafe {
+                self.0
+                    .as_ptr()
+                    .add(offset)
+                    .cast::<CMSGHDR>()
+                    .read_unaligned()
+            };
             if header.cmsg_len < DATA_OFFSET || offset + header.cmsg_len > length {
                 return None;
             }
             let data = unsafe { self.0.as_ptr().add(offset + DATA_OFFSET) };
             let address = match (header.cmsg_level, header.cmsg_type) {
-                (IPPROTO_IP, IP_PKTINFO) if header.cmsg_len >= DATA_OFFSET + mem::size_of::<IN_PKTINFO>() => {
+                (IPPROTO_IP, IP_PKTINFO)
+                    if header.cmsg_len >= DATA_OFFSET + mem::size_of::<IN_PKTINFO>() =>
+                {
                     let info = unsafe { data.cast::<IN_PKTINFO>().read_unaligned() };
-                    Some(IpAddr::V4(Ipv4Addr::from(unsafe { info.ipi_addr.S_un.S_addr }.to_ne_bytes())))
+                    Some(IpAddr::V4(Ipv4Addr::from(
+                        unsafe { info.ipi_addr.S_un.S_addr }.to_ne_bytes(),
+                    )))
                 }
-                (IPPROTO_IPV6, IPV6_PKTINFO) if header.cmsg_len >= DATA_OFFSET + mem::size_of::<IN6_PKTINFO>() => {
+                (IPPROTO_IPV6, IPV6_PKTINFO)
+                    if header.cmsg_len >= DATA_OFFSET + mem::size_of::<IN6_PKTINFO>() =>
+                {
                     let info = unsafe { data.cast::<IN6_PKTINFO>().read_unaligned() };
                     Some(IpAddr::V6(Ipv6Addr::from(unsafe { info.ipi6_addr.u.Byte })))
                 }
@@ -174,7 +215,9 @@ impl Control {
             };
             if let Some(address) = address {
                 let address = match (address, local) {
-                    (IpAddr::V4(address), SocketAddr::V6(_)) => IpAddr::V6(address.to_ipv6_mapped()),
+                    (IpAddr::V4(address), SocketAddr::V6(_)) => {
+                        IpAddr::V6(address.to_ipv6_mapped())
+                    }
                     _ => address,
                 };
                 return Some(SocketAddr::new(address, local.port()));
@@ -230,12 +273,22 @@ mod tests {
             ..config
         };
         assert!(super::datagram(&exclusive).is_err());
-        assert!(super::datagram(&SocketConfig { is_address_shared: true, ..exclusive }).is_err());
+        assert!(
+            super::datagram(&SocketConfig {
+                is_address_shared: true,
+                ..exclusive
+            })
+            .is_err()
+        );
     }
 
     #[test]
     fn shared() {
-        let first = super::datagram(&SocketConfig { is_address_shared: true, ..datagram_config() }).unwrap();
+        let first = super::datagram(&SocketConfig {
+            is_address_shared: true,
+            ..datagram_config()
+        })
+        .unwrap();
         let shared = SocketConfig {
             address: Some(first.local_addr().unwrap()),
             is_address_shared: true,

@@ -30,29 +30,46 @@ impl ListenerAdapter<Message, Message> for MessageLoggerExample {
     // This overrides the method called on_message_received in the ListenerAdapter trait
     // Your IDE (such as RustRover) can automatically generate this override for you, by simply typing
     // "on_message" and auto-completing it!
-    async fn on_message_received(&mut self, _channel: &mut DatagramChannel<Message, Message>, message: Message) -> io::Result<()> {
+    async fn on_message_received(
+        &mut self,
+        _channel: &mut DatagramChannel<Message, Message>,
+        message: Message,
+    ) -> io::Result<()> {
         // The content is the raw bytes of the datagram, this converts it to a readable string,
         // the address is the sender of the message
-        println!("[message] {}: {}", message.address(), String::from_utf8_lossy(message.data()));
+        println!(
+            "[message] {}: {}",
+            message.address(),
+            String::from_utf8_lossy(message.data())
+        );
         Ok(())
     }
 
     // Gets called once the slow mode of the channel changed, the new slow mode is returned by is_locked()
-    async fn on_channel_update_slowmode(&mut self, channel: &mut DatagramChannel<Message, Message>) -> io::Result<()> {
+    async fn on_channel_update_slowmode(
+        &mut self,
+        channel: &mut DatagramChannel<Message, Message>,
+    ) -> io::Result<()> {
         println!("The channel slow mode is {}", channel.is_locked());
         Ok(())
     }
 
     // This overrides the method called write in the ListenerAdapter trait
     // It handles every message sent by the next listener, this one passes it on to the socket unchanged
-    async fn write(&mut self, channel: &mut DatagramChannel<Message, Message>, message: Message) -> io::Result<()> {
+    async fn write(
+        &mut self,
+        channel: &mut DatagramChannel<Message, Message>,
+        message: Message,
+    ) -> io::Result<()> {
         channel.write(message)
     }
 }
 
 fn main() -> io::Result<()> {
     // The address to bind to, it can be provided from the command line
-    let address = env::args().nth(1).unwrap_or_else(|| String::from("127.0.0.1:8080"));
+    let address = env::args()
+        .nth(1)
+        .unwrap_or_else(|| String::from("127.0.0.1:8080"));
 
     // To start the socket manager, you have to use the DefaultSocketManagerBuilder.
     let manager = DefaultSocketManagerBuilder::new()

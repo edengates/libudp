@@ -17,10 +17,10 @@
 use crate::entities::Snowflake;
 use crate::entities::channel::concrete::ThreadChannel;
 use crate::entities::channel::mixin::ChannelMixin;
-use crate::events::{ErrorEvent, Event};
 use crate::events::channel::update::ChannelUpdateSlowmodeEvent;
 use crate::events::channel::{ChannelDisconnectEvent, ChannelReadyEvent, ChannelTimeoutEvent};
 use crate::events::message::MessageReceivedEvent;
+use crate::events::{ErrorEvent, Event};
 use crate::utils::Buffer;
 use crate::utils::concurrent::ScheduledExecutorService;
 use crate::utils::{EventManagerProxy, EventQueue, Payload};
@@ -94,7 +94,9 @@ impl DatagramChannelMixin {
         self.is_ready.set(true);
         manager.add_channel(self.thread_channel.id(), self.clone());
         if let Some(top) = self.top.take() {
-            self.socket_manager.channel_cache().add(self.thread_channel.id(), top);
+            self.socket_manager
+                .channel_cache()
+                .add(self.thread_channel.id(), top);
         }
         self.handle_event(manager, ChannelReadyEvent);
         if let Some(timeout) = self.socket_manager.afk_timeout() {
@@ -106,11 +108,18 @@ impl DatagramChannelMixin {
         if self.socket_manager.afk_timeout().is_some() {
             self.heartbeat_start_time.set(Instant::now());
         }
-        self.events.borrow_mut().push_back(Payload::Message(MessageReceivedEvent::new(message)));
+        self.events
+            .borrow_mut()
+            .push_back(Payload::Message(MessageReceivedEvent::new(message)));
         self.wake(manager);
     }
 
-    pub(crate) fn error(self: &Rc<Self>, manager: &mut ScheduledExecutorService, error: io::Error, address: Option<SocketAddr>) {
+    pub(crate) fn error(
+        self: &Rc<Self>,
+        manager: &mut ScheduledExecutorService,
+        error: io::Error,
+        address: Option<SocketAddr>,
+    ) {
         self.handle_event(manager, ErrorEvent::new(error, address));
     }
 
@@ -118,9 +127,11 @@ impl DatagramChannelMixin {
         if self.socket_manager.afk_timeout().is_some() {
             self.heartbeat_start_time.set(Instant::now());
         }
-        self.buffer
-            .borrow_mut()
-            .skip(size, self.socket_manager.threshold(), self.socket_manager.large_threshold());
+        self.buffer.borrow_mut().skip(
+            size,
+            self.socket_manager.threshold(),
+            self.socket_manager.large_threshold(),
+        );
     }
 
     pub(crate) fn execute(self: &Rc<Self>, manager: &mut ScheduledExecutorService) {
@@ -148,7 +159,9 @@ impl DatagramChannelMixin {
             return;
         }
         manager.remove_channel(self.thread_channel.id());
-        self.socket_manager.channel_cache().remove(self.thread_channel.id());
+        self.socket_manager
+            .channel_cache()
+            .remove(self.thread_channel.id());
         self.buffer.borrow_mut().close();
         self.handle_event(manager, ChannelDisconnectEvent);
         if self.is_connected() {
@@ -157,7 +170,9 @@ impl DatagramChannelMixin {
     }
 
     fn handle_event<E: Event>(self: &Rc<Self>, manager: &mut ScheduledExecutorService, event: E) {
-        self.events.borrow_mut().push_back(Payload::Event(event.identifier(), Box::new(event)));
+        self.events
+            .borrow_mut()
+            .push_back(Payload::Event(event.identifier(), Box::new(event)));
         self.wake(manager);
     }
 

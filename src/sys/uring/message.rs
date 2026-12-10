@@ -14,9 +14,9 @@
  * limitations under the License.
  */
 
-use bytes::BytesMut;
 use crate::handle::Request;
 use crate::handle::socket::{self, Control};
+use bytes::BytesMut;
 use socket2::{SockAddr, SockAddrStorage};
 use std::any::Any;
 use std::mem;
@@ -45,7 +45,11 @@ impl Message {
         message
     }
 
-    pub(crate) fn send(message: Option<Box<Self>>, packet: crate::Message, has_remote: bool) -> Box<Self> {
+    pub(crate) fn send(
+        message: Option<Box<Self>>,
+        packet: crate::Message,
+        has_remote: bool,
+    ) -> Box<Self> {
         let address = SockAddr::from(packet.address());
         let local_address = packet.local_address().filter(|_| !has_remote);
         let mut message = Self::new(message, packet.into_data());
@@ -74,12 +78,20 @@ impl Message {
 
     /// Completes a received message, returning its data, its sender and the address it was sent to, with the port of
     /// the `local` address.
-    pub(crate) fn complete(&mut self, length: usize, local: SocketAddr) -> (BytesMut, Option<SocketAddr>, Option<SocketAddr>) {
+    pub(crate) fn complete(
+        &mut self,
+        length: usize,
+        local: SocketAddr,
+    ) -> (BytesMut, Option<SocketAddr>, Option<SocketAddr>) {
         unsafe { self.content.set_len(length.min(self.content.capacity())) };
         let destination = unsafe { socket::destination(&self.header, local) };
         let storage = mem::replace(&mut self.address, SockAddrStorage::zeroed());
         let address = unsafe { SockAddr::new(storage, self.header.msg_namelen) };
-        (mem::take(&mut self.content), address.as_socket(), destination)
+        (
+            mem::take(&mut self.content),
+            address.as_socket(),
+            destination,
+        )
     }
 
     pub(crate) fn take_content(&mut self) -> BytesMut {
@@ -104,7 +116,11 @@ impl Message {
     }
 
     fn link(&mut self, name_length: libc::socklen_t) {
-        self.header.msg_name = if name_length == 0 { ptr::null_mut() } else { ptr::addr_of_mut!(self.address).cast() };
+        self.header.msg_name = if name_length == 0 {
+            ptr::null_mut()
+        } else {
+            ptr::addr_of_mut!(self.address).cast()
+        };
         self.header.msg_namelen = name_length;
         self.header.msg_iov = &mut self.vector;
         self.header.msg_iovlen = 1;

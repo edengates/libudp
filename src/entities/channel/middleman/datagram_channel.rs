@@ -121,7 +121,9 @@ impl<N, P> DatagramChannel<N, P> {
     where
         N: Any + Send,
     {
-        self.next.borrow_mut().push_back(Payload::Message(MessageReceivedEvent::new(message)));
+        self.next
+            .borrow_mut()
+            .push_back(Payload::Message(MessageReceivedEvent::new(message)));
     }
 
     /// Handles a new [`ChannelDisconnectEvent`] with the next listener.
@@ -153,7 +155,9 @@ impl<N, P> DatagramChannel<N, P> {
     }
 
     fn handle<E: Event>(&mut self, event: E) {
-        self.next.borrow_mut().push_back(Payload::Event(event.identifier(), Box::new(event)));
+        self.next
+            .borrow_mut()
+            .push_back(Payload::Event(event.identifier(), Box::new(event)));
     }
 
     /// Request to write a message via this channel.
@@ -322,7 +326,12 @@ mod tests {
 
     fn socket_manager() -> SocketManager {
         let provider: EventManagerProvider = Arc::new(|manager, buffer, thread_channel, events| {
-            Rc::new(RefCell::new(BufferedSink::new(manager, buffer, thread_channel, events))) as Rc<dyn EventManagerProxy>
+            Rc::new(RefCell::new(BufferedSink::new(
+                manager,
+                buffer,
+                thread_channel,
+                events,
+            ))) as Rc<dyn EventManagerProxy>
         });
         let threading_config = ThreadingConfig {
             socket_pool: ScheduledThreadPoolExecutor::new(1, 64).unwrap(),
@@ -344,7 +353,12 @@ mod tests {
             afk_timeout: None,
             timeout: Duration::from_secs(30),
         };
-        SocketManager::new(threading_config, socket_config, "127.0.0.1:0".parse().unwrap(), provider)
+        SocketManager::new(
+            threading_config,
+            socket_config,
+            "127.0.0.1:0".parse().unwrap(),
+            provider,
+        )
     }
 
     #[test]
@@ -352,8 +366,17 @@ mod tests {
         let socket_manager = socket_manager();
         let buffer = Rc::default();
         let port = Arc::new(crate::handle::CompletionService::new_factory()(8).unwrap());
-        let thread_channel = ThreadChannel::new(0, 0, Arc::new(crate::utils::concurrent::Dispatcher::new(&port).0));
-        let head = BufferedSink::new(&socket_manager, &buffer, &thread_channel, &EventQueue::default());
+        let thread_channel = ThreadChannel::new(
+            0,
+            0,
+            Arc::new(crate::utils::concurrent::Dispatcher::new(&port).0),
+        );
+        let head = BufferedSink::new(
+            &socket_manager,
+            &buffer,
+            &thread_channel,
+            &EventQueue::default(),
+        );
         let mut channel: DatagramChannel<Message, Message> = DatagramChannel::new(
             socket_manager,
             Rc::clone(&buffer),
@@ -362,10 +385,17 @@ mod tests {
             head.channel(),
         );
         let address = "127.0.0.1:1".parse().unwrap();
-        channel.send_message(Message::new(BytesMut::from(&b"ping"[..]), address)).complete().unwrap();
+        channel
+            .send_message(Message::new(BytesMut::from(&b"ping"[..]), address))
+            .complete()
+            .unwrap();
         assert_eq!(channel.bytes_queued(), 4);
         channel.close();
-        assert!(channel.write(Message::new(BytesMut::from(&b"pong"[..]), address)).is_err());
+        assert!(
+            channel
+                .write(Message::new(BytesMut::from(&b"pong"[..]), address))
+                .is_err()
+        );
         let messages = buffer.borrow_mut().read(usize::MAX);
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].address(), address);
