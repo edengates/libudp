@@ -212,6 +212,11 @@ impl<N, P> DatagramChannel<N, P> {
         self.buffer.borrow().is_slowmode()
     }
 
+    /// The current amount of queued bytes waiting to be written to the socket.
+    pub fn bytes_queued(&self) -> usize {
+        self.buffer.borrow().bytes_queued()
+    }
+
     /// Request to flush all pending messages via this channel.
     ///
     /// [`MessageCreateAction::queue`] calls this method for you.
@@ -358,6 +363,7 @@ mod tests {
         );
         let address = "127.0.0.1:1".parse().unwrap();
         channel.send_message(Message::new(BytesMut::from(&b"ping"[..]), address)).complete().unwrap();
+        assert_eq!(channel.bytes_queued(), 4);
         channel.close();
         assert!(channel.write(Message::new(BytesMut::from(&b"pong"[..]), address)).is_err());
         let messages = buffer.borrow_mut().read(usize::MAX);

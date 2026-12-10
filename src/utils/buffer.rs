@@ -86,6 +86,10 @@ impl Buffer {
         self.slowmode
     }
 
+    pub fn bytes_queued(&self) -> usize {
+        self.size
+    }
+
     pub fn close(&mut self) {
         self.closed = true;
     }
@@ -120,8 +124,10 @@ mod tests {
         buffer.write(message(40 * 1024), 32 * 1024, 64 * 1024).unwrap();
         assert!(buffer.is_slowmode());
         assert!(buffer.take_slowmode_change());
+        assert_eq!(buffer.bytes_queued(), 80 * 1024);
 
         buffer.skip(40 * 1024, 32 * 1024, 64 * 1024);
+        assert_eq!(buffer.bytes_queued(), 40 * 1024);
         assert!(buffer.is_slowmode());
         assert!(!buffer.take_slowmode_change());
 

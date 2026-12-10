@@ -860,3 +860,66 @@ fn context_value(socket_manager: &SocketManager, key: &TestId) -> u32 {
 
     *value.as_ref()
 }
+
+#[derive(Clone)]
+struct ChannelCountAdapter {
+    callback: Sender<usize>,
+}
+
+impl EventListener<Message, Message> for ChannelCountAdapter {}
+
+impl ListenerAdapter<Message, Message> for ChannelCountAdapter {
+    async fn on_ready(&mut self, channel: &mut DatagramChannel<Message, Message>) -> io::Result<()> {
+        self.callback.send(channel.socket_manager().socket_pool().provide().channel_count()).ok();
+        channel.close();
+        Ok(())
+    }
+
+    async fn on_channel_disconnect(&mut self, channel: &mut DatagramChannel<Message, Message>) -> io::Result<()> {
+        self.callback.send(channel.socket_manager().socket_pool().provide().channel_count()).ok();
+        Ok(())
+    }
+
+    async fn on_message_received(&mut self, channel: &mut DatagramChannel<Message, Message>, message: Message) -> io::Result<()> {
+        channel.on_message_received(message);
+        Ok(())
+    }
+
+    async fn write(&mut self, channel: &mut DatagramChannel<Message, Message>, message: Message) -> io::Result<()> {
+        channel.write(message)
+    }
+}
+
+#[test]
+fn channel_count() {
+    let (sender, receiver) = mpsc::channel();
+    let _server = manager(ChannelCountAdapter { callback: sender });
+    assert_eq!(receiver.recv_timeout(Duration::from_secs(5)).unwrap(), 1);
+    assert_eq!(receiver.recv_timeout(Duration::from_secs(5)).unwrap(), 0);
+}
+
+#[test]
+fn tasks_queued() {
+    let pool = pool();
+    let shard = pool.provide();
+    let (started, running) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    shard
+        .execute(move || {
+            started.send(()).unwrap();
+            released.recv().ok();
+        })
+        .unwrap();
+    running.recv_timeout(Duration::from_secs(5)).unwrap();
+    let (sender, receiver) = mpsc::channel();
+    for _ in 0..2 {
+        let sender = sender.clone();
+        shard.execute(move || sender.send(()).unwrap()).unwrap();
+    }
+    assert_eq!(shard.tasks_queued(), 2);
+    release.send(()).unwrap();
+    for _ in 0..2 {
+        receiver.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+    assert_eq!(shard.tasks_queued(), 0);
+}
