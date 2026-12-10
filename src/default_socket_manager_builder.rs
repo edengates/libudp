@@ -22,7 +22,10 @@ use crate::requests::BufferedSink;
 use crate::socket_manager::sync;
 use crate::utils::concurrent::ScheduledThreadPoolExecutor;
 use crate::utils::config::{SocketConfig, ThreadingConfig};
-use crate::utils::{Buffer, EventManager, EventManagerProvider, EventManagerProxy, EventQueue, InterfacedEventManager};
+use crate::utils::{
+    Buffer, EventManager, EventManagerProvider, EventManagerProxy, EventQueue,
+    InterfacedEventManager,
+};
 use crate::{Message, SocketManager};
 use std::any::Any;
 use std::cell::RefCell;
@@ -32,8 +35,16 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-type PipelineFactory<P> =
-    Arc<dyn Fn(&SocketManager, &Rc<RefCell<Buffer>>, &ThreadChannel<Message, Message>, &EventQueue<Message>) -> P + Send + Sync>;
+type PipelineFactory<P> = Arc<
+    dyn Fn(
+            &SocketManager,
+            &Rc<RefCell<Buffer>>,
+            &ThreadChannel<Message, Message>,
+            &EventQueue<Message>,
+        ) -> P
+        + Send
+        + Sync,
+>;
 
 /// Used to create new instances of [`SocketManager`].
 pub struct DefaultSocketManagerBuilder<P = Rc<BufferedSink>> {
@@ -259,7 +270,10 @@ impl<P: EventManager> DefaultSocketManagerBuilder<P> {
     /// Adds the listener to the list of listeners that will be used to populate the [`SocketManager`] object.
     ///
     /// The channel uses its own clone of the listener. Listeners are called in the order they are added.
-    pub fn add_event_listener<L, O, E>(self, listener: L) -> DefaultSocketManagerBuilder<InterfacedEventManager<P, L, O, E>>
+    pub fn add_event_listener<L, O, E>(
+        self,
+        listener: L,
+    ) -> DefaultSocketManagerBuilder<InterfacedEventManager<P, L, O, E>>
     where
         L: ListenerAdapter<P::Output, O, E> + Clone + Sync + 'static,
         O: Any + Send,
@@ -272,7 +286,10 @@ impl<P: EventManager> DefaultSocketManagerBuilder<P> {
     ///
     /// On channel creation the provider must return a listener, which will be used, along all other listeners, to
     /// populate the listeners of that channel.
-    pub fn add_event_listener_provider<F, L, O, E>(self, provider: F) -> DefaultSocketManagerBuilder<InterfacedEventManager<P, L, O, E>>
+    pub fn add_event_listener_provider<F, L, O, E>(
+        self,
+        provider: F,
+    ) -> DefaultSocketManagerBuilder<InterfacedEventManager<P, L, O, E>>
     where
         F: Fn() -> L + Send + Sync + 'static,
         L: ListenerAdapter<P::Output, O, E> + 'static,
@@ -280,10 +297,18 @@ impl<P: EventManager> DefaultSocketManagerBuilder<P> {
         E: ?Sized + Sealed,
     {
         let factory = Arc::clone(&self.factory);
-        self.set_factory(Arc::new(move |socket_manager, buffer, thread_channel, inbound| {
-            let lower = factory(socket_manager, buffer, thread_channel, inbound);
-            InterfacedEventManager::new(lower, provider(), socket_manager, buffer, thread_channel)
-        }))
+        self.set_factory(Arc::new(
+            move |socket_manager, buffer, thread_channel, inbound| {
+                let lower = factory(socket_manager, buffer, thread_channel, inbound);
+                InterfacedEventManager::new(
+                    lower,
+                    provider(),
+                    socket_manager,
+                    buffer,
+                    thread_channel,
+                )
+            },
+        ))
     }
 
     fn set_factory<Q>(self, factory: PipelineFactory<Q>) -> DefaultSocketManagerBuilder<Q> {
@@ -322,9 +347,15 @@ impl<P: EventManager> DefaultSocketManagerBuilder<P> {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let factory = self.factory;
-        let provider: EventManagerProvider = Arc::new(move |socket_manager, buffer, thread_channel, inbound| {
-            Rc::new(RefCell::new(factory(socket_manager, buffer, thread_channel, inbound))) as Rc<dyn EventManagerProxy>
-        });
+        let provider: EventManagerProvider =
+            Arc::new(move |socket_manager, buffer, thread_channel, inbound| {
+                Rc::new(RefCell::new(factory(
+                    socket_manager,
+                    buffer,
+                    thread_channel,
+                    inbound,
+                ))) as Rc<dyn EventManagerProxy>
+            });
         let socket_pool = match self.socket_pool {
             Some(socket_pool) => socket_pool,
             None => ScheduledThreadPoolExecutor::new(0, 64)?,
@@ -377,19 +408,31 @@ mod tests {
     impl EventListener<Message, Message> for EchoAdapter {}
 
     impl ListenerAdapter<Message, Message> for EchoAdapter {
-        async fn on_message_received(&mut self, channel: &mut DatagramChannel<Message, Message>, message: Message) -> io::Result<()> {
+        async fn on_message_received(
+            &mut self,
+            channel: &mut DatagramChannel<Message, Message>,
+            message: Message,
+        ) -> io::Result<()> {
             channel.send_message(message).complete()
         }
 
-        async fn write(&mut self, channel: &mut DatagramChannel<Message, Message>, message: Message) -> io::Result<()> {
+        async fn write(
+            &mut self,
+            channel: &mut DatagramChannel<Message, Message>,
+            message: Message,
+        ) -> io::Result<()> {
             channel.write(message)
         }
     }
 
     fn pool() -> ScheduledThreadPoolExecutor {
         #[cfg(target_os = "linux")]
-        return ScheduledThreadPoolExecutor::with_factory(1, 64, crate::handle::CompletionService::epoll_factory())
-            .unwrap();
+        return ScheduledThreadPoolExecutor::with_factory(
+            1,
+            64,
+            crate::handle::CompletionService::epoll_factory(),
+        )
+        .unwrap();
         #[cfg(not(target_os = "linux"))]
         ScheduledThreadPoolExecutor::new(1, 64).unwrap()
     }
@@ -397,7 +440,10 @@ mod tests {
     #[test]
     fn build() {
         assert_eq!(
-            DefaultSocketManagerBuilder::new().build().err().map(|error| error.kind()),
+            DefaultSocketManagerBuilder::new()
+                .build()
+                .err()
+                .map(|error| error.kind()),
             Some(io::ErrorKind::InvalidInput)
         );
     }
@@ -449,7 +495,9 @@ mod tests {
             .build()
             .unwrap();
         let client = UdpSocket::bind("127.0.0.1:0").unwrap();
-        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
         client.send_to(b"ping", manager.local_address()).unwrap();
 
         let mut data = [0; 16];

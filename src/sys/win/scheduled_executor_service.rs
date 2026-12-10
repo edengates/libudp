@@ -23,7 +23,9 @@ use rustc_hash::FxHashMap;
 use std::io;
 use std::mem;
 use std::os::windows::io::AsRawSocket;
-use windows_sys::Win32::Networking::WinSock::{SOCKET, SOCKET_ERROR, WSAGetLastError, WSA_IO_PENDING};
+use windows_sys::Win32::Networking::WinSock::{
+    SOCKET, SOCKET_ERROR, WSA_IO_PENDING, WSAGetLastError,
+};
 use windows_sys::Win32::System::IO::OVERLAPPED_ENTRY;
 
 /// The buffers of a [`ScheduledExecutorService`] for the completed operations it receives, and for the operations
@@ -74,12 +76,21 @@ impl ScheduledExecutorService {
         data.map(|_| ())
     }
 
-    pub(crate) fn receive_from<S: AsRawSocket>(&mut self, socket: &S, capacity: usize) -> io::Result<()> {
+    pub(crate) fn receive_from<S: AsRawSocket>(
+        &mut self,
+        socket: &S,
+        capacity: usize,
+    ) -> io::Result<()> {
         let event = Event::receive(self.array.events.pop(), capacity);
         self.submit_request(event, |event| event.start(socket.as_raw_socket() as SOCKET))
     }
 
-    pub(crate) fn send_to<S: AsRawSocket>(&mut self, socket: &S, packet: Message, has_remote: bool) -> io::Result<()> {
+    pub(crate) fn send_to<S: AsRawSocket>(
+        &mut self,
+        socket: &S,
+        packet: Message,
+        has_remote: bool,
+    ) -> io::Result<()> {
         let event = Event::send(self.array.events.pop(), packet, has_remote);
         self.submit_request(event, |event| event.start(socket.as_raw_socket() as SOCKET))
     }
@@ -114,7 +125,9 @@ impl ScheduledExecutorService {
         // SAFETY: The pointer comes from `Box::into_raw` above and this is the only place that takes it back, as the
         // branch above returned. It is the same allocation, so the `overlapped` that the system refers to does not move.
         let mut request: Box<dyn Request> = unsafe { Box::from_raw(request) };
-        self.array.requests.insert(request.overlapped() as usize, request);
+        self.array
+            .requests
+            .insert(request.overlapped() as usize, request);
         Ok(())
     }
 
@@ -127,7 +140,9 @@ impl ScheduledExecutorService {
             return;
         };
         let completion = Completion::new(request, entry.dwNumberOfBytesTransferred as usize);
-        self.handle_event(entry.lpCompletionKey, |handle, manager| handle.handle(manager, completion).unwrap_or(false));
+        self.handle_event(entry.lpCompletionKey, |handle, manager| {
+            handle.handle(manager, completion).unwrap_or(false)
+        });
     }
 
     /// Closes all handlers and waits for the operations that are still pending.
@@ -156,8 +171,8 @@ impl ScheduledExecutorService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::handle::socket;
     use crate::handle::SocketHandler;
+    use crate::handle::socket;
     use crate::utils::concurrent::Dispatcher;
     use crate::utils::config::SocketConfig;
     use bytes::BytesMut;
@@ -187,7 +202,11 @@ mod tests {
             Ok(true)
         }
 
-        fn handle(&mut self, _manager: &mut ScheduledExecutorService, completion: Completion) -> io::Result<bool> {
+        fn handle(
+            &mut self,
+            _manager: &mut ScheduledExecutorService,
+            completion: Completion,
+        ) -> io::Result<bool> {
             self.sender.send(Event::from_completion(completion)?).ok();
             Ok(true)
         }
@@ -212,13 +231,26 @@ mod tests {
         }
     }
 
-    fn register(manager: &mut ScheduledExecutorService, socket: UdpSocket, start: Start) -> Receiver<Box<Event>> {
+    fn register(
+        manager: &mut ScheduledExecutorService,
+        socket: UdpSocket,
+        start: Start,
+    ) -> Receiver<Box<Event>> {
         let (sender, receiver) = mpsc::channel();
-        manager.register(Box::new(Collector { socket, sender, start: Some(start) })).unwrap();
+        manager
+            .register(Box::new(Collector {
+                socket,
+                sender,
+                start: Some(start),
+            }))
+            .unwrap();
         receiver
     }
 
-    fn on_success(manager: &mut ScheduledExecutorService, receiver: &Receiver<Box<Event>>) -> Box<Event> {
+    fn on_success(
+        manager: &mut ScheduledExecutorService,
+        receiver: &Receiver<Box<Event>>,
+    ) -> Box<Event> {
         manager.run_worker().unwrap();
         receiver.recv_timeout(Duration::from_secs(5)).unwrap()
     }
@@ -228,7 +260,11 @@ mod tests {
         let mut manager = manager();
         let socket = socket::datagram(&config()).unwrap();
         let address = socket.local_addr().unwrap();
-        let receiver = register(&mut manager, socket, Box::new(|manager, socket| manager.receive_from(socket, 16)));
+        let receiver = register(
+            &mut manager,
+            socket,
+            Box::new(|manager, socket| manager.receive_from(socket, 16)),
+        );
         let client = UdpSocket::bind("127.0.0.1:0").unwrap();
 
         client.send_to(b"ping", address).unwrap();
@@ -247,12 +283,18 @@ mod tests {
         let mut manager = manager();
         let socket = socket::datagram(&config()).unwrap();
         let address = socket.local_addr().unwrap();
-        let receiver = register(&mut manager, socket, Box::new(|manager, socket| manager.receive_from(socket, 4)));
+        let receiver = register(
+            &mut manager,
+            socket,
+            Box::new(|manager, socket| manager.receive_from(socket, 4)),
+        );
         let client = UdpSocket::bind("127.0.0.1:0").unwrap();
 
         client.send_to(b"hello world", address).unwrap();
 
-        let message = on_success(&mut manager, &receiver).take_message(address).unwrap();
+        let message = on_success(&mut manager, &receiver)
+            .take_message(address)
+            .unwrap();
         assert_eq!(&message.data()[..], b"hell");
     }
 
@@ -260,7 +302,9 @@ mod tests {
     fn send() {
         let mut manager = manager();
         let client = UdpSocket::bind("127.0.0.1:0").unwrap();
-        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
         let socket = socket::datagram(&config()).unwrap();
         let address = socket.local_addr().unwrap();
         let target = client.local_addr().unwrap();
@@ -268,7 +312,11 @@ mod tests {
             &mut manager,
             socket,
             Box::new(move |manager, socket| {
-                manager.send_to(socket, Message::new(BytesMut::from(&b"pong"[..]), target), false)
+                manager.send_to(
+                    socket,
+                    Message::new(BytesMut::from(&b"pong"[..]), target),
+                    false,
+                )
             }),
         );
 
@@ -286,14 +334,24 @@ mod tests {
     fn connected() {
         let mut manager = manager();
         let client = UdpSocket::bind("127.0.0.1:0").unwrap();
-        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
         let target = client.local_addr().unwrap();
-        let socket = socket::datagram(&SocketConfig { remote_address: Some(target), ..config() }).unwrap();
+        let socket = socket::datagram(&SocketConfig {
+            remote_address: Some(target),
+            ..config()
+        })
+        .unwrap();
         let receiver = register(
             &mut manager,
             socket,
             Box::new(move |manager, socket| {
-                manager.send_to(socket, Message::new(BytesMut::from(&b"pong"[..]), target), true)
+                manager.send_to(
+                    socket,
+                    Message::new(BytesMut::from(&b"pong"[..]), target),
+                    true,
+                )
             }),
         );
 
@@ -308,7 +366,11 @@ mod tests {
     fn close() {
         let mut manager = manager();
         let socket = socket::datagram(&config()).unwrap();
-        let _receiver = register(&mut manager, socket, Box::new(|manager, socket| manager.receive_from(socket, 16)));
+        let _receiver = register(
+            &mut manager,
+            socket,
+            Box::new(|manager, socket| manager.receive_from(socket, 16)),
+        );
         assert_eq!(manager.pending(), 1);
 
         manager.close();

@@ -77,21 +77,36 @@ where
     async fn handle_event(&mut self, payload: Payload<P::Output>) -> io::Result<()> {
         let (identifier, event) = match payload {
             Payload::Message(event) => {
-                return self.listener.on_message_received(&mut self.channel, event.message()).await;
+                return self
+                    .listener
+                    .on_message_received(&mut self.channel, event.message())
+                    .await;
             }
             Payload::Event(identifier, event) => (identifier, event),
         };
         match identifier {
             ChannelReadyEvent::IDENTIFIER => self.listener.on_ready(&mut self.channel).await,
-            ChannelDisconnectEvent::IDENTIFIER => self.listener.on_channel_disconnect(&mut self.channel).await,
-            ChannelUpdateSlowmodeEvent::IDENTIFIER => self.listener.on_channel_update_slowmode(&mut self.channel).await,
-            ChannelTimeoutEvent::IDENTIFIER => self.listener.on_channel_timeout(&mut self.channel).await,
+            ChannelDisconnectEvent::IDENTIFIER => {
+                self.listener.on_channel_disconnect(&mut self.channel).await
+            }
+            ChannelUpdateSlowmodeEvent::IDENTIFIER => {
+                self.listener
+                    .on_channel_update_slowmode(&mut self.channel)
+                    .await
+            }
+            ChannelTimeoutEvent::IDENTIFIER => {
+                self.listener.on_channel_timeout(&mut self.channel).await
+            }
             ErrorEvent::IDENTIFIER => match (event as Box<dyn Any>).downcast::<ErrorEvent>() {
                 Ok(event) => self.listener.on_error(&mut self.channel, *event).await,
                 Err(_) => Ok(()),
             },
             _ => match E::downcast(event) {
-                Ok(event) => self.listener.on_generic_event(&mut self.channel, event).await,
+                Ok(event) => {
+                    self.listener
+                        .on_generic_event(&mut self.channel, event)
+                        .await
+                }
                 Err(event) => {
                     self.channel.on_generic_event(event);
                     Ok(())

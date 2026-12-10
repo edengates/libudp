@@ -15,8 +15,8 @@
  */
 
 use crate::entities::channel::mixin::middleman::DatagramChannelMixin;
-use crate::handle::{BorrowedSocket, Completion, SocketHandler};
 use crate::handle::event::Event;
+use crate::handle::{BorrowedSocket, Completion, SocketHandler};
 use crate::utils::concurrent::ScheduledExecutorService;
 use crate::{Message, SocketManager};
 use std::collections::VecDeque;
@@ -63,10 +63,12 @@ impl DatagramSocketChannel {
         address: Option<SocketAddr>,
     ) -> io::Result<()> {
         let error = match error.kind() {
-            io::ErrorKind::ConnectionReset => io::Error::new(io::ErrorKind::ConnectionRefused, error),
-            io::ErrorKind::ConnectionRefused | io::ErrorKind::HostUnreachable | io::ErrorKind::NetworkUnreachable => {
-                error
+            io::ErrorKind::ConnectionReset => {
+                io::Error::new(io::ErrorKind::ConnectionRefused, error)
             }
+            io::ErrorKind::ConnectionRefused
+            | io::ErrorKind::HostUnreachable
+            | io::ErrorKind::NetworkUnreachable => error,
             _ => return Err(error),
         };
         let address = address.or(self.channel.socket_manager().remote_address());
@@ -103,7 +105,9 @@ impl SocketHandler for DatagramSocketChannel {
         };
         if !self.channel.is_connected() && is_open && !is_deafened {
             while self.receiving < limit {
-                match manager.receive_from(&self.socket, self.channel.socket_manager().buffer_size()) {
+                match manager
+                    .receive_from(&self.socket, self.channel.socket_manager().buffer_size())
+                {
                     Ok(()) => self.receiving += 1,
                     Err(error) => self.unreachable(manager, error, None)?,
                 }
@@ -126,7 +130,11 @@ impl SocketHandler for DatagramSocketChannel {
         self.execute(manager)
     }
 
-    fn handle(&mut self, manager: &mut ScheduledExecutorService, completion: Completion) -> io::Result<bool> {
+    fn handle(
+        &mut self,
+        manager: &mut ScheduledExecutorService,
+        completion: Completion,
+    ) -> io::Result<bool> {
         let Ok(mut event) = Event::from_completion(completion) else {
             return Ok(false);
         };
@@ -208,11 +216,19 @@ mod tests {
     impl EventListener<Message, Message> for EchoAdapter {}
 
     impl ListenerAdapter<Message, Message> for EchoAdapter {
-        async fn on_message_received(&mut self, channel: &mut DatagramChannel<Message, Message>, message: Message) -> io::Result<()> {
+        async fn on_message_received(
+            &mut self,
+            channel: &mut DatagramChannel<Message, Message>,
+            message: Message,
+        ) -> io::Result<()> {
             channel.send_message(message).complete()
         }
 
-        async fn write(&mut self, channel: &mut DatagramChannel<Message, Message>, message: Message) -> io::Result<()> {
+        async fn write(
+            &mut self,
+            channel: &mut DatagramChannel<Message, Message>,
+            message: Message,
+        ) -> io::Result<()> {
             channel.write(message)
         }
     }
@@ -245,9 +261,15 @@ mod tests {
         }
     }
 
-    fn exchange(manager: &mut ScheduledExecutorService, client: UdpSocket, address: std::net::SocketAddr) {
+    fn exchange(
+        manager: &mut ScheduledExecutorService,
+        client: UdpSocket,
+        address: std::net::SocketAddr,
+    ) {
         let client = thread::spawn(move || {
-            client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
             for message in [&b"ping"[..], b"pong"] {
                 client.send_to(message, address).unwrap();
                 let mut data = [0; 16];
@@ -270,9 +292,15 @@ mod tests {
         let address = socket.local_addr().unwrap();
         let mut manager = manager();
         let socket_manager = socket_manager(DefaultSocketManagerBuilder::new());
-        manager.register(Box::new(DatagramSocketChannel::new(socket, socket_manager))).unwrap();
+        manager
+            .register(Box::new(DatagramSocketChannel::new(socket, socket_manager)))
+            .unwrap();
 
-        exchange(&mut manager, UdpSocket::bind("127.0.0.1:0").unwrap(), address);
+        exchange(
+            &mut manager,
+            UdpSocket::bind("127.0.0.1:0").unwrap(),
+            address,
+        );
         assert_eq!(manager.socket_count(), 1);
 
         manager.close();
@@ -283,11 +311,18 @@ mod tests {
     fn connected() {
         let client = UdpSocket::bind("127.0.0.1:0").unwrap();
         let remote_address = client.local_addr().unwrap();
-        let socket = socket::datagram(&SocketConfig { remote_address: Some(remote_address), ..config() }).unwrap();
+        let socket = socket::datagram(&SocketConfig {
+            remote_address: Some(remote_address),
+            ..config()
+        })
+        .unwrap();
         let address = socket.local_addr().unwrap();
         let mut manager = manager();
-        let socket_manager = socket_manager(DefaultSocketManagerBuilder::new().set_remote_address(remote_address));
-        manager.register(Box::new(DatagramSocketChannel::new(socket, socket_manager))).unwrap();
+        let socket_manager =
+            socket_manager(DefaultSocketManagerBuilder::new().set_remote_address(remote_address));
+        manager
+            .register(Box::new(DatagramSocketChannel::new(socket, socket_manager)))
+            .unwrap();
 
         exchange(&mut manager, client, address);
         manager.close();

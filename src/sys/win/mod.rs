@@ -30,7 +30,11 @@ use windows_sys::Win32::System::Threading::{
 pub fn set_power_suppressed(is_power_suppressed_enabled: bool) {
     let state = THREAD_POWER_THROTTLING_STATE {
         Version: THREAD_POWER_THROTTLING_CURRENT_VERSION,
-        ControlMask: if is_power_suppressed_enabled { 0 } else { THREAD_POWER_THROTTLING_EXECUTION_SPEED },
+        ControlMask: if is_power_suppressed_enabled {
+            0
+        } else {
+            THREAD_POWER_THROTTLING_EXECUTION_SPEED
+        },
         StateMask: 0,
     };
     // SAFETY: The handle is the pseudo handle of the current thread, and the state is valid for the size that is
@@ -45,9 +49,9 @@ pub fn set_power_suppressed(is_power_suppressed_enabled: bool) {
     }
 }
 
-pub(crate) mod socket;
-pub mod event;
 mod completion;
+pub mod event;
+pub(crate) mod socket;
 pub use completion::Completion;
 mod completion_service;
 pub use completion_service::CompletionService;

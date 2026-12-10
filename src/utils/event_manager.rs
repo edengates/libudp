@@ -37,7 +37,12 @@ pub enum Payload<T> {
 pub type EventQueue<T> = Rc<RefCell<VecDeque<Payload<T>>>>;
 
 pub type EventManagerProvider = Arc<
-    dyn Fn(&SocketManager, &Rc<RefCell<Buffer>>, &ThreadChannel<Message, Message>, &EventQueue<Message>) -> Rc<dyn EventManagerProxy>
+    dyn Fn(
+            &SocketManager,
+            &Rc<RefCell<Buffer>>,
+            &ThreadChannel<Message, Message>,
+            &EventQueue<Message>,
+        ) -> Rc<dyn EventManagerProxy>
         + Send
         + Sync,
 >;

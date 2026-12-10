@@ -64,7 +64,9 @@ impl CompletionService {
         }
         let (ring, is_deferred) = match builder.build(entries) {
             Ok(ring) => (ring, true),
-            Err(error) if error.kind() == io::ErrorKind::InvalidInput => (IoUring::new(entries)?, false),
+            Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
+                (IoUring::new(entries)?, false)
+            }
             Err(error) => return Err(error),
         };
         probe(&ring.submitter())?;
@@ -98,19 +100,34 @@ impl CompletionService {
         }
     }
 
-    pub(crate) fn poll<F: FnMut(i32, u32, u64)>(&self, timeout: u32, mut callback: F) -> io::Result<usize> {
+    pub(crate) fn poll<F: FnMut(i32, u32, u64)>(
+        &self,
+        timeout: u32,
+        mut callback: F,
+    ) -> io::Result<usize> {
         // SAFETY: The thread of the executor is the only one that reads the completion queue, and this queue is gone
         // before `process` creates the next one.
         if unsafe { self.ring.completion_shared() }.is_empty() {
             if !self.is_reading.swap(true, Ordering::Relaxed) {
                 let event_value = self.event_value.get().cast::<u8>();
-                let read = opcode::Read::new(types::Fd(self.event_fd.as_raw_fd()), event_value, mem::size_of::<u64>() as u32);
+                let read = opcode::Read::new(
+                    types::Fd(self.event_fd.as_raw_fd()),
+                    event_value,
+                    mem::size_of::<u64>() as u32,
+                );
                 self.enqueue_sqe(read.build().user_data(EVENTFD_TOKEN))?;
             }
             let delay = Duration::from_millis(timeout as u64);
-            let timespec = types::Timespec::new().sec(delay.as_secs()).nsec(delay.subsec_nanos());
+            let timespec = types::Timespec::new()
+                .sec(delay.as_secs())
+                .nsec(delay.subsec_nanos());
             if timeout != u32::MAX {
-                self.enqueue_sqe(opcode::Timeout::new(&timespec).count(1).build().user_data(RINGFD_TOKEN))?;
+                self.enqueue_sqe(
+                    opcode::Timeout::new(&timespec)
+                        .count(1)
+                        .build()
+                        .user_data(RINGFD_TOKEN),
+                )?;
             }
             self.submit_and_wait(1)?;
         } else {
@@ -120,7 +137,11 @@ impl CompletionService {
         self.process(|res, flags, user_data| match user_data {
             EVENTFD_TOKEN => {
                 self.is_reading.store(false, Ordering::Relaxed);
-                let id = if self.is_shutdown.load(Ordering::Acquire) { SHUTDOWN } else { DISPATCH };
+                let id = if self.is_shutdown.load(Ordering::Acquire) {
+                    SHUTDOWN
+                } else {
+                    DISPATCH
+                };
                 callback(res, flags, id as u64);
                 count += 1;
             }
@@ -141,7 +162,8 @@ impl CompletionService {
         }
         // SAFETY: The same as above. The `sqe` only refers to memory that the caller keeps alive until its completion
         // is read.
-        unsafe { self.ring.submission_shared().push(&sqe) }.map_err(|_| io::ErrorKind::WouldBlock.into())
+        unsafe { self.ring.submission_shared().push(&sqe) }
+            .map_err(|_| io::ErrorKind::WouldBlock.into())
     }
 
     pub(crate) fn submit(&self) -> io::Result<usize> {
@@ -176,7 +198,10 @@ impl Drop for CompletionService {
         if self.is_reading.load(Ordering::Relaxed) && self.wakeup(DISPATCH).is_ok() {
             while self.is_reading.load(Ordering::Relaxed) {
                 if self.submit_and_wait(1).is_err() {
-                    mem::forget(mem::replace(&mut self.event_value, Box::new(UnsafeCell::new(0))));
+                    mem::forget(mem::replace(
+                        &mut self.event_value,
+                        Box::new(UnsafeCell::new(0)),
+                    ));
                     break;
                 }
                 self.process(|_, _, user_data| {
@@ -190,7 +215,8 @@ impl Drop for CompletionService {
 }
 
 fn probe(submitter: &Submitter<'_>) -> io::Result<()> {
-    let layout = Layout::from_size_align(mem::size_of::<BufRingEntry>(), 4096).map_err(|_| io::ErrorKind::InvalidInput)?;
+    let layout = Layout::from_size_align(mem::size_of::<BufRingEntry>(), 4096)
+        .map_err(|_| io::ErrorKind::InvalidInput)?;
     // SAFETY: The size of the layout is not zero, it is the size of one `BufRingEntry`.
     let ring = unsafe { alloc::alloc_zeroed(layout) };
     if ring.is_null() {
@@ -222,7 +248,9 @@ mod tests {
     use std::time::Instant;
 
     fn nop(manager: &CompletionService, user_data: u64) {
-        manager.enqueue_sqe(opcode::Nop::new().build().user_data(user_data)).unwrap();
+        manager
+            .enqueue_sqe(opcode::Nop::new().build().user_data(user_data))
+            .unwrap();
     }
 
     #[test]
@@ -257,11 +285,15 @@ mod tests {
             scope.spawn(|| manager.wakeup(DISPATCH).unwrap());
         });
         let mut entries = Vec::new();
-        manager.poll(1000, |_, _, user_data| entries.push(user_data)).unwrap();
+        manager
+            .poll(1000, |_, _, user_data| entries.push(user_data))
+            .unwrap();
         assert_eq!(entries, [DISPATCH as u64]);
 
         manager.wakeup(SHUTDOWN).unwrap();
-        manager.poll(1000, |_, _, user_data| entries.push(user_data)).unwrap();
+        manager
+            .poll(1000, |_, _, user_data| entries.push(user_data))
+            .unwrap();
         assert_eq!(entries, [DISPATCH as u64, SHUTDOWN as u64]);
     }
 
@@ -274,7 +306,9 @@ mod tests {
 
         nop(&manager, 7);
         let mut entries = Vec::new();
-        manager.poll(1000, |res, _, user_data| entries.push((user_data, res))).unwrap();
+        manager
+            .poll(1000, |res, _, user_data| entries.push((user_data, res)))
+            .unwrap();
         assert_eq!(entries, [(7, 0)]);
     }
 }

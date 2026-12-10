@@ -112,7 +112,11 @@ impl ExecutorCompletionService {
     }
 
     /// Schedules the task to be executed after the delay.
-    pub fn schedule<F: FnOnce() + Send + 'static>(&self, delay: Duration, task: F) -> io::Result<()> {
+    pub fn schedule<F: FnOnce() + Send + 'static>(
+        &self,
+        delay: Duration,
+        task: F,
+    ) -> io::Result<()> {
         self.submit(Box::new(move |manager: &mut ScheduledExecutorService| {
             manager.schedule(delay, move |_| task());
         }))
@@ -130,7 +134,9 @@ impl ExecutorCompletionService {
 
     /// Runs the [`Future`] on the thread of this manager.
     pub fn enqueue<F: Future<Output = ()> + Send + 'static>(&self, future: F) -> io::Result<()> {
-        self.submit(Box::new(move |manager: &mut ScheduledExecutorService| manager.enqueue(Box::pin(future))))
+        self.submit(Box::new(move |manager: &mut ScheduledExecutorService| {
+            manager.enqueue(Box::pin(future))
+        }))
     }
 
     /// The `handler` function creates the [`SocketHandler`] on the thread of this manager.
@@ -139,8 +145,12 @@ impl ExecutorCompletionService {
         F: FnOnce() -> Box<dyn SocketHandler> + Send + 'static,
     {
         let (sender, receiver) = mpsc::channel();
-        let request = Registration { handler, callback: sender.clone() };
-        let task: Task = Box::new(move |manager: &mut ScheduledExecutorService| request.run(manager));
+        let request = Registration {
+            handler,
+            callback: sender.clone(),
+        };
+        let task: Task =
+            Box::new(move |manager: &mut ScheduledExecutorService| request.run(manager));
         if let Err(error) = self.submit(task) {
             sender.send(Err(error)).ok();
         }
@@ -155,8 +165,10 @@ impl ExecutorCompletionService {
     ///
     /// Already enqueued messages are still going to be sent, for at most the `timeout`.
     pub fn shutdown(&self, timeout: Duration) {
-        self.submit(Box::new(move |manager: &mut ScheduledExecutorService| manager.shutdown(timeout)))
-            .ok();
+        self.submit(Box::new(move |manager: &mut ScheduledExecutorService| {
+            manager.shutdown(timeout)
+        }))
+        .ok();
     }
 
     /// Shuts down this [`ExecutorCompletionService`] instantly, closing all its connections.
@@ -170,8 +182,14 @@ impl ExecutorCompletionService {
     ///
     /// Returns `false` if the `timeout` elapsed first.
     pub fn await_shutdown(&self, timeout: Duration) -> bool {
-        let shutdown_handle = self.shutdown_handle.lock().unwrap_or_else(PoisonError::into_inner);
-        matches!(shutdown_handle.recv_timeout(timeout), Err(RecvTimeoutError::Disconnected))
+        let shutdown_handle = self
+            .shutdown_handle
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        matches!(
+            shutdown_handle.recv_timeout(timeout),
+            Err(RecvTimeoutError::Disconnected)
+        )
     }
 }
 
@@ -200,10 +218,10 @@ mod tests {
     use crate::handle::event::Event;
     use crate::utils::concurrent::CountingThreadFactory;
     use std::net::UdpSocket;
-    #[cfg(unix)]
-    use std::os::fd::{AsFd, BorrowedFd};
     #[cfg(any(target_os = "macos", target_os = "freebsd"))]
     use std::os::fd::AsRawFd;
+    #[cfg(unix)]
+    use std::os::fd::{AsFd, BorrowedFd};
     #[cfg(windows)]
     use std::os::windows::io::{AsSocket, BorrowedSocket};
     use std::pin::Pin;
@@ -244,7 +262,9 @@ mod tests {
 
         for index in 1..=3 {
             let sender = sender.clone();
-            executor.execute(move || sender.send(index).unwrap()).unwrap();
+            executor
+                .execute(move || sender.send(index).unwrap())
+                .unwrap();
         }
         drop(sender);
         drop(executor);
@@ -262,7 +282,9 @@ mod tests {
         for delay in [60, 20, 40] {
             let sender = sender.clone();
             executor
-                .schedule(Duration::from_millis(delay), move || sender.send(delay).unwrap())
+                .schedule(Duration::from_millis(delay), move || {
+                    sender.send(delay).unwrap()
+                })
                 .unwrap();
         }
 
@@ -304,10 +326,15 @@ mod tests {
         executor
             .enqueue(async move {
                 YieldNow { yielded: false }.await;
-                sender.send(thread::current().name().unwrap().to_string()).unwrap();
+                sender
+                    .send(thread::current().name().unwrap().to_string())
+                    .unwrap();
             })
             .unwrap();
-        assert_eq!(receiver.recv_timeout(Duration::from_secs(5)).unwrap(), "Test Loop-Worker 1");
+        assert_eq!(
+            receiver.recv_timeout(Duration::from_secs(5)).unwrap(),
+            "Test Loop-Worker 1"
+        );
     }
 
     #[test]
@@ -323,7 +350,9 @@ mod tests {
                 sender.send(start.elapsed()).unwrap();
             })
             .unwrap();
-        assert!(receiver.recv_timeout(Duration::from_secs(5)).unwrap() >= Duration::from_millis(50));
+        assert!(
+            receiver.recv_timeout(Duration::from_secs(5)).unwrap() >= Duration::from_millis(50)
+        );
     }
 
     #[cfg(target_os = "linux")]
@@ -334,10 +363,12 @@ mod tests {
         assert!(executor.port().is_io_uring());
         let (sender, receiver) = mpsc::channel();
         let start = Instant::now();
-        executor.schedule(Duration::from_millis(20), {
-            let sender = sender.clone();
-            move || sender.send(()).unwrap()
-        }).unwrap();
+        executor
+            .schedule(Duration::from_millis(20), {
+                let sender = sender.clone();
+                move || sender.send(()).unwrap()
+            })
+            .unwrap();
         executor.execute(move || sender.send(()).unwrap()).unwrap();
         for _ in 0..2 {
             receiver.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -368,12 +399,19 @@ mod tests {
         }
 
         #[cfg(unix)]
-        fn handle(&mut self, _manager: &mut ScheduledExecutorService, data: Completion) -> io::Result<bool> {
+        fn handle(
+            &mut self,
+            _manager: &mut ScheduledExecutorService,
+            data: Completion,
+        ) -> io::Result<bool> {
             data?;
             let mut buffer = [0; 16];
             loop {
                 match self.socket.recv_from(&mut buffer) {
-                    Ok((length, address)) => self.socket.send_to(&buffer[..length], address).map(|_| ())?,
+                    Ok((length, address)) => self
+                        .socket
+                        .send_to(&buffer[..length], address)
+                        .map(|_| ())?,
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(true),
                     Err(error) => return Err(error),
                 }
@@ -381,10 +419,16 @@ mod tests {
         }
 
         #[cfg(windows)]
-        fn handle(&mut self, manager: &mut ScheduledExecutorService, data: Completion) -> io::Result<bool> {
+        fn handle(
+            &mut self,
+            manager: &mut ScheduledExecutorService,
+            data: Completion,
+        ) -> io::Result<bool> {
             let mut event = Event::from_completion(data)?;
             if event.opcode() == Event::RECEIVE {
-                let message = event.take_message(self.socket.local_addr()?).ok_or(io::ErrorKind::InvalidData)?;
+                let message = event
+                    .take_message(self.socket.local_addr()?)
+                    .ok_or(io::ErrorKind::InvalidData)?;
                 manager.send_to(&self.socket, message, false)?;
                 return receive(manager, &self.socket);
             }
@@ -411,7 +455,11 @@ mod tests {
             Err(io::ErrorKind::InvalidInput.into())
         }
 
-        fn handle(&mut self, _manager: &mut ScheduledExecutorService, _data: Completion) -> io::Result<bool> {
+        fn handle(
+            &mut self,
+            _manager: &mut ScheduledExecutorService,
+            _data: Completion,
+        ) -> io::Result<bool> {
             Ok(false)
         }
     }
@@ -442,7 +490,11 @@ mod tests {
             Ok(true)
         }
 
-        fn handle(&mut self, _manager: &mut ScheduledExecutorService, _data: Completion) -> io::Result<bool> {
+        fn handle(
+            &mut self,
+            _manager: &mut ScheduledExecutorService,
+            _data: Completion,
+        ) -> io::Result<bool> {
             Ok(false)
         }
     }
@@ -466,7 +518,11 @@ mod tests {
             receive(manager, &self.socket)
         }
 
-        fn handle(&mut self, _manager: &mut ScheduledExecutorService, _data: Completion) -> io::Result<bool> {
+        fn handle(
+            &mut self,
+            _manager: &mut ScheduledExecutorService,
+            _data: Completion,
+        ) -> io::Result<bool> {
             panic!()
         }
     }
@@ -490,7 +546,11 @@ mod tests {
             Ok(true)
         }
 
-        fn handle(&mut self, _manager: &mut ScheduledExecutorService, _data: Completion) -> io::Result<bool> {
+        fn handle(
+            &mut self,
+            _manager: &mut ScheduledExecutorService,
+            _data: Completion,
+        ) -> io::Result<bool> {
             Ok(true)
         }
 
@@ -501,12 +561,16 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     fn receive<S: AsFd>(manager: &mut ScheduledExecutorService, socket: &S) -> io::Result<bool> {
-        manager.submit(socket, crate::handle::READABLE).map(|_| true)
+        manager
+            .submit(socket, crate::handle::READABLE)
+            .map(|_| true)
     }
 
     #[cfg(any(target_os = "macos", target_os = "freebsd"))]
     fn receive<S: AsRawFd>(manager: &mut ScheduledExecutorService, socket: &S) -> io::Result<bool> {
-        manager.submit(socket, rustix::event::kqueue::EventFilter::Read, true).map(|_| true)
+        manager
+            .submit(socket, rustix::event::kqueue::EventFilter::Read, true)
+            .map(|_| true)
     }
 
     #[cfg(windows)]
@@ -530,7 +594,9 @@ mod tests {
 
     fn client() -> UdpSocket {
         let client = UdpSocket::bind("127.0.0.1:0").unwrap();
-        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
         client
     }
 
@@ -540,7 +606,11 @@ mod tests {
         let executor = executor(&manager);
         let socket = socket();
         let address = socket.local_addr().unwrap();
-        executor.register(move || Box::new(EchoChannel { socket })).recv().unwrap().unwrap();
+        executor
+            .register(move || Box::new(EchoChannel { socket }))
+            .recv()
+            .unwrap()
+            .unwrap();
 
         let mut received = [0; 4];
         for _ in 0..2 {
@@ -566,11 +636,22 @@ mod tests {
         let manager = ThreadPerTaskExecutor::new(CountingThreadFactory::new(|| "Test", "Loop"));
         let executor = executor(&manager);
         let (sender, receiver) = mpsc::channel();
-        let channel = ReconnectChannel { socket: socket(), sender, count: 0 };
-        executor.register(move || Box::new(channel)).recv().unwrap().unwrap();
+        let channel = ReconnectChannel {
+            socket: socket(),
+            sender,
+            count: 0,
+        };
+        executor
+            .register(move || Box::new(channel))
+            .recv()
+            .unwrap()
+            .unwrap();
 
         for count in 1..=3 {
-            assert_eq!(receiver.recv_timeout(Duration::from_secs(5)).unwrap(), count);
+            assert_eq!(
+                receiver.recv_timeout(Duration::from_secs(5)).unwrap(),
+                count
+            );
         }
     }
 
@@ -580,7 +661,11 @@ mod tests {
         let executor = executor(&manager);
         let socket = socket();
         let address = socket.local_addr().unwrap();
-        executor.register(move || Box::new(InvalidChannel { socket })).recv().unwrap().unwrap();
+        executor
+            .register(move || Box::new(InvalidChannel { socket }))
+            .recv()
+            .unwrap()
+            .unwrap();
 
         client().send_to(b"ping", address).unwrap();
 
@@ -594,7 +679,11 @@ mod tests {
     fn shutdown_timeout() {
         let manager = ThreadPerTaskExecutor::new(CountingThreadFactory::new(|| "Test", "Loop"));
         let executor = executor(&manager);
-        executor.register(move || Box::new(LockedChannel { socket: socket() })).recv().unwrap().unwrap();
+        executor
+            .register(move || Box::new(LockedChannel { socket: socket() }))
+            .recv()
+            .unwrap()
+            .unwrap();
 
         executor.shutdown(Duration::from_secs(1));
         assert!(!executor.await_shutdown(Duration::from_millis(50)));
@@ -642,7 +731,11 @@ mod tests {
         let executor = executor(&manager);
         let socket = socket();
         let address = socket.local_addr().unwrap();
-        executor.register(move || Box::new(EchoChannel { socket })).recv().unwrap().unwrap();
+        executor
+            .register(move || Box::new(EchoChannel { socket }))
+            .recv()
+            .unwrap()
+            .unwrap();
 
         let client = client();
         let mut received = [0; 4];

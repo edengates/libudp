@@ -30,11 +30,23 @@ pub struct Message {
 impl Message {
     /// Creates a new [`Message`] with the provided `data` and `address`.
     pub fn new(data: BytesMut, address: SocketAddr) -> Self {
-        Self { data, address, local_address: None }
+        Self {
+            data,
+            address,
+            local_address: None,
+        }
     }
 
-    pub(crate) fn received(data: BytesMut, address: SocketAddr, local_address: Option<SocketAddr>) -> Self {
-        Self { data, address, local_address }
+    pub(crate) fn received(
+        data: BytesMut,
+        address: SocketAddr,
+        local_address: Option<SocketAddr>,
+    ) -> Self {
+        Self {
+            data,
+            address,
+            local_address,
+        }
     }
 
     /// Sets the local address of this message, the address it is sent from.
