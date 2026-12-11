@@ -14,13 +14,16 @@
  * limitations under the License.
  */
 
+use crate::SocketManager;
 use crate::entities::Snowflake;
+use crate::entities::channel::Channel;
 use crate::entities::channel::middleman::DatagramChannel;
 use crate::requests::sockactions::ThreadMessageCreateAction;
 use crate::utils::concurrent::{Dispatcher, ScheduledExecutorService};
 use std::io;
 use std::marker::PhantomData;
-use std::sync::{Arc, mpsc};
+use std::net::SocketAddr;
+use std::sync::{Arc, OnceLock, mpsc};
 
 /// A [`DatagramChannel`] that can be shared with other threads.
 ///
@@ -31,6 +34,8 @@ pub struct ThreadChannel<N, P> {
     id: u64,
     position: usize,
     dispatcher: Arc<Dispatcher>,
+    remote_address: Arc<OnceLock<SocketAddr>>,
+    local_address: Arc<OnceLock<SocketAddr>>,
     marker: PhantomData<fn() -> (N, P)>,
 }
 
@@ -40,6 +45,8 @@ impl<N, P> Clone for ThreadChannel<N, P> {
             id: self.id,
             position: self.position,
             dispatcher: Arc::clone(&self.dispatcher),
+            remote_address: Arc::clone(&self.remote_address),
+            local_address: Arc::clone(&self.local_address),
             marker: PhantomData,
         }
     }
@@ -51,17 +58,51 @@ impl<N, P> ThreadChannel<N, P> {
             id,
             position,
             dispatcher,
+            remote_address: Arc::new(OnceLock::new()),
+            local_address: Arc::new(OnceLock::new()),
             marker: PhantomData,
         }
     }
 
     pub(crate) fn at_position<A, B>(&self, position: usize) -> ThreadChannel<A, B> {
-        ThreadChannel::new(self.id, position, Arc::clone(&self.dispatcher))
+        ThreadChannel {
+            id: self.id,
+            position,
+            dispatcher: Arc::clone(&self.dispatcher),
+            remote_address: Arc::clone(&self.remote_address),
+            local_address: Arc::clone(&self.local_address),
+            marker: PhantomData,
+        }
     }
 
     /// The dispatcher of the thread that runs this channel.
     pub(crate) fn dispatcher(&self) -> &Dispatcher {
         &self.dispatcher
+    }
+
+    /// The address of the remote side of this channel, from any thread.
+    ///
+    /// It is the address that the socket was connected to by [`set_remote_address`]. It is `None` if the socket is
+    /// not connected.
+    ///
+    /// [`set_remote_address`]: crate::DefaultSocketManagerBuilder::set_remote_address
+    pub fn remote_address(&self) -> Option<SocketAddr> {
+        self.remote_address.get().copied()
+    }
+
+    /// The local address of this channel, from any thread.
+    ///
+    /// It is the address that the socket is bound to. It is `None` before the channel is ready.
+    pub fn local_address(&self) -> Option<SocketAddr> {
+        self.local_address.get().copied()
+    }
+
+    /// Sets the addresses of the socket of the `socket_manager`, which only the first call can do.
+    pub(crate) fn set_addresses(&self, socket_manager: &SocketManager) {
+        if let Some(address) = socket_manager.remote_address() {
+            self.remote_address.set(address).ok();
+        }
+        self.local_address.set(socket_manager.local_address()).ok();
     }
 }
 
@@ -182,5 +223,19 @@ impl<N: 'static, P: Send + 'static> ThreadChannel<N, P> {
 impl<N, P> Snowflake for ThreadChannel<N, P> {
     fn id(&self) -> u64 {
         self.id
+    }
+}
+
+impl<N: 'static, P: Send + 'static> Channel for ThreadChannel<N, P> {
+    fn remote_address(&self) -> Option<SocketAddr> {
+        ThreadChannel::remote_address(self)
+    }
+
+    fn local_address(&self) -> Option<SocketAddr> {
+        ThreadChannel::local_address(self)
+    }
+
+    fn close(&mut self) -> io::Result<()> {
+        ThreadChannel::close(self)
     }
 }

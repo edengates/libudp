@@ -16,6 +16,7 @@
 
 use crate::SocketManager;
 use crate::entities::Snowflake;
+use crate::entities::channel::Channel;
 use crate::entities::channel::concrete::ThreadChannel;
 use crate::events::channel::update::ChannelUpdateSlowmodeEvent;
 use crate::events::channel::{ChannelDisconnectEvent, ChannelReadyEvent, ChannelTimeoutEvent};
@@ -104,6 +105,13 @@ impl<N, P> DatagramChannel<N, P> {
     /// [`set_remote_address`]: crate::DefaultSocketManagerBuilder::set_remote_address
     pub fn remote_address(&self) -> Option<SocketAddr> {
         self.socket_manager.remote_address()
+    }
+
+    /// The local address of this channel.
+    ///
+    /// It is the address that the socket is bound to. It is `None` before the channel is ready.
+    pub fn local_address(&self) -> Option<SocketAddr> {
+        self.thread_channel.local_address()
     }
 
     /// The data mappings to use in [`SocketManager`], shared by all of its channels.
@@ -264,6 +272,21 @@ impl<N, P> DatagramChannel<N, P> {
 impl<N, P> Snowflake for DatagramChannel<N, P> {
     fn id(&self) -> u64 {
         self.thread_channel.id()
+    }
+}
+
+impl<N, P> Channel for DatagramChannel<N, P> {
+    fn remote_address(&self) -> Option<SocketAddr> {
+        DatagramChannel::remote_address(self)
+    }
+
+    fn local_address(&self) -> Option<SocketAddr> {
+        DatagramChannel::local_address(self)
+    }
+
+    fn close(&mut self) -> io::Result<()> {
+        DatagramChannel::close(self);
+        Ok(())
     }
 }
 

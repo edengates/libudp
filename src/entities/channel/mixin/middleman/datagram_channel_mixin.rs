@@ -50,6 +50,7 @@ impl DatagramChannelMixin {
     pub(crate) fn new(socket_manager: SocketManager) -> Self {
         let buffer = Rc::default();
         let thread_channel = ScheduledExecutorService::thread_channel();
+        thread_channel.set_addresses(&socket_manager);
         let events = EventQueue::default();
         let proxy = socket_manager.proxy(&buffer, &thread_channel, &events);
         Self {
