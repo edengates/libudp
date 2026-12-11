@@ -35,7 +35,7 @@ pub struct InterfacedEventManager<P: EventManager, L, O, E: ?Sized> {
     listener: L,
     channel: DatagramChannel<O, P::Output>,
     events: Rc<EventQueue<O>>,
-    outbound: Rc<RefCell<CommandQueue<O>>>,
+    outbound: Rc<CommandQueue<O>>,
     marker: PhantomData<fn(Box<E>)>,
 }
 
@@ -171,11 +171,7 @@ where
             data = true;
             self.handle_event(event).await?;
         }
-        loop {
-            let command = self.outbound.borrow_mut().pop_front();
-            let Some(command) = command else {
-                break;
-            };
+        while let Some(command) = self.outbound.pop_front() {
             data = true;
             self.handle_command(command).await?;
         }
@@ -185,6 +181,6 @@ where
     fn clear(&mut self) {
         self.lower.clear();
         self.events.clear();
-        self.outbound.borrow_mut().clear();
+        self.outbound.clear();
     }
 }

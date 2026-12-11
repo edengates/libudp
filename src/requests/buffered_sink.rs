@@ -16,17 +16,14 @@
 
 use crate::entities::channel::concrete::ThreadChannel;
 use crate::entities::channel::middleman::DatagramChannel;
-use crate::requests::{Command, Parent};
+use crate::requests::{Command, Parent, Requester};
 use crate::utils::Buffer;
 use crate::utils::{EventManager, EventQueue};
 use crate::{Message, SocketManager};
-use futures_sink::Sink;
 use std::any::Any;
 use std::cell::RefCell;
 use std::io;
-use std::pin::Pin;
 use std::rc::Rc;
-use std::task::{Context, Poll};
 
 pub struct BufferedSink {
     socket_manager: SocketManager,
@@ -52,7 +49,7 @@ impl BufferedSink {
             buffer: Rc::clone(buffer),
             thread_channel: thread_channel.at_position(0),
             events: Rc::clone(events),
-            parent: Rc::new(RefCell::new(socket)),
+            parent: Rc::new(socket),
         })
     }
 }
@@ -79,14 +76,8 @@ impl SocketSink {
     }
 }
 
-impl Sink<Command<Message>> for SocketSink {
-    type Error = io::Error;
-
-    fn poll_ready(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Poll::Ready(Ok(()))
-    }
-
-    fn start_send(self: Pin<&mut Self>, command: Command<Message>) -> io::Result<()> {
+impl Requester<Message> for SocketSink {
+    fn request(&self, command: Command<Message>) -> io::Result<()> {
         match command {
             Command::Write(message, None) => self.write(message),
             Command::Write(message, Some(completion)) => {
@@ -103,14 +94,6 @@ impl Sink<Command<Message>> for SocketSink {
             }
             Command::Event(_) => Ok(()),
         }
-    }
-
-    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Poll::Ready(Ok(()))
-    }
-
-    fn poll_close(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Poll::Ready(Ok(()))
     }
 }
 
