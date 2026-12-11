@@ -22,6 +22,7 @@ use crate::events::{ErrorEvent, Sealed};
 use crate::hooks::ListenerAdapter;
 use crate::requests::{Command, CommandQueue, Parent};
 use crate::utils::Buffer;
+use crate::utils::cache::ChannelCacheView;
 use crate::utils::{EventManager, EventQueue, Payload};
 use crate::{Message, SocketManager};
 use std::any::Any;
@@ -161,8 +162,8 @@ where
         channels.push(Box::new(self.channel.clone()));
     }
 
-    fn thread_channel(&self) -> Box<dyn Any + Send + Sync> {
-        Box::new(self.channel.thread_channel().clone())
+    fn cache(&self, view: &ChannelCacheView) {
+        view.add(self.channel.thread_channel().clone());
     }
 
     async fn handle(&mut self) -> io::Result<bool> {

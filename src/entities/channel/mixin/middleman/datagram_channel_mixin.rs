@@ -39,7 +39,6 @@ pub struct DatagramChannelMixin {
     thread_channel: ThreadChannel<Message, Message>,
     events: Rc<EventQueue<Message>>,
     channels: Vec<Box<dyn Any>>,
-    top: Cell<Option<Box<dyn Any + Send + Sync>>>,
     proxy: Rc<dyn EventManagerProxy>,
     is_connected: Cell<bool>,
     is_ready: Cell<bool>,
@@ -59,7 +58,6 @@ impl DatagramChannelMixin {
             thread_channel,
             events,
             channels: proxy.channels(),
-            top: Cell::new(Some(proxy.thread_channel())),
             proxy,
             is_connected: Cell::new(false),
             is_ready: Cell::new(false),
@@ -94,11 +92,7 @@ impl DatagramChannelMixin {
     pub(crate) fn ready(self: &Rc<Self>, manager: &mut ScheduledExecutorService) {
         self.is_ready.set(true);
         manager.add_channel(self.thread_channel.id(), self.clone());
-        if let Some(top) = self.top.take() {
-            self.socket_manager
-                .channel_cache()
-                .add(self.thread_channel.id(), top);
-        }
+        self.proxy.cache(self.socket_manager.channel_cache());
         self.handle_event(manager, ChannelReadyEvent);
         if let Some(timeout) = self.socket_manager.afk_timeout() {
             manager.setup_keep_alive(timeout);
