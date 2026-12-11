@@ -15,6 +15,10 @@
  */
 
 use crate::Message;
+use crate::handle::multicast;
+use socket2::SockRef;
+use std::net::{IpAddr, UdpSocket};
+use std::rc::Weak;
 use std::{io, mem};
 
 #[derive(Default)]
@@ -26,6 +30,8 @@ pub struct Buffer {
     slowmode: bool,
     slowmode_changed: bool,
     deafened: bool,
+    socket: Weak<UdpSocket>,
+    topic_groups: Vec<IpAddr>,
 }
 
 impl Buffer {
@@ -110,12 +116,49 @@ impl Buffer {
     pub fn is_deafened(&self) -> bool {
         self.deafened
     }
+
+    /// Attaches the socket of the channel, which joined the `topic_groups` once it was bound.
+    pub(crate) fn attach(&mut self, socket: Weak<UdpSocket>, topic_groups: &[IpAddr]) {
+        self.socket = socket;
+        self.topic_groups = topic_groups.to_vec();
+    }
+
+    pub(crate) fn join_topic_group(
+        &mut self,
+        address: IpAddr,
+        interface: Option<u32>,
+    ) -> io::Result<()> {
+        let address = address.to_canonical();
+        let socket = self.socket.upgrade().ok_or(io::ErrorKind::NotConnected)?;
+        multicast::join(&SockRef::from(&*socket), address, interface)?;
+        if !self.topic_groups.contains(&address) {
+            self.topic_groups.push(address);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn leave_topic_group(
+        &mut self,
+        address: IpAddr,
+        interface: Option<u32>,
+    ) -> io::Result<()> {
+        let address = address.to_canonical();
+        let socket = self.socket.upgrade().ok_or(io::ErrorKind::NotConnected)?;
+        multicast::leave(&SockRef::from(&*socket), address, interface)?;
+        self.topic_groups.retain(|group| *group != address);
+        Ok(())
+    }
+
+    pub(crate) fn topic_groups(&self) -> &[IpAddr] {
+        &self.topic_groups
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use bytes::BytesMut;
+    use std::rc::Rc;
 
     fn message(length: usize) -> Message {
         Message::new(BytesMut::zeroed(length), "127.0.0.1:1".parse().unwrap())
@@ -159,5 +202,26 @@ mod tests {
 
         buffer.close();
         assert!(buffer.write(message(1), 32 * 1024, 64 * 1024).is_err());
+    }
+
+    #[test]
+    fn topic_groups() {
+        let mut buffer = Buffer::default();
+        let group = IpAddr::from([239, 255, 0, 3]);
+        assert_eq!(
+            buffer.join_topic_group(group, None).unwrap_err().kind(),
+            io::ErrorKind::NotConnected
+        );
+
+        let socket = Rc::new(UdpSocket::bind("0.0.0.0:0").unwrap());
+        buffer.attach(Rc::downgrade(&socket), &[]);
+        buffer.join_topic_group(group, None).unwrap();
+        assert_eq!(buffer.topic_groups(), [group]);
+        assert!(buffer.join_topic_group(group, None).is_err());
+        assert_eq!(buffer.topic_groups(), [group]);
+
+        buffer.leave_topic_group(group, None).unwrap();
+        assert!(buffer.topic_groups().is_empty());
+        assert!(buffer.leave_topic_group(group, None).is_err());
     }
 }

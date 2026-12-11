@@ -22,7 +22,7 @@ use crate::utils::config::{SocketConfig, ThreadingConfig};
 use crate::utils::{Buffer, EventManagerProvider, EventManagerProxy, EventQueue};
 use std::cell::RefCell;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::rc::Rc;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, OnceLock};
@@ -86,6 +86,33 @@ impl SocketManager {
     /// Used to determine whether or not `SO_BROADCAST` is set on the socket.
     pub fn is_broadcast_enabled(&self) -> bool {
         self.inner.socket_config.is_broadcast_enabled()
+    }
+
+    /// The topic groups that the socket joined once it was bound.
+    ///
+    /// The topic groups that a channel joins or leaves later are not included, see
+    /// [`DatagramChannel::joined_topic_groups`].
+    ///
+    /// [`DatagramChannel::joined_topic_groups`]: crate::entities::channel::middleman::DatagramChannel::joined_topic_groups
+    pub fn topic_groups(&self) -> &[IpAddr] {
+        self.inner.socket_config.topic_groups()
+    }
+
+    /// Gets the index of the network interface used for the topic groups, or `None` for the interface of the operating
+    /// system.
+    pub fn network_interface(&self) -> Option<u32> {
+        self.inner.socket_config.network_interface()
+    }
+
+    /// Gets the value of the `IP_MULTICAST_TTL` and `IPV6_MULTICAST_HOPS` options used for the socket, or `None` for
+    /// the value of the operating system.
+    pub fn max_age(&self) -> Option<u32> {
+        self.inner.socket_config.max_age()
+    }
+
+    /// Used to determine whether or not `IP_MULTICAST_LOOP` and `IPV6_MULTICAST_LOOP` are set on the socket.
+    pub fn is_loopback_enabled(&self) -> bool {
+        self.inner.socket_config.is_loopback_enabled()
     }
 
     /// Gets the value of the `SO_RCVBUF` option used for the socket, or `None` for the value of the operating system.

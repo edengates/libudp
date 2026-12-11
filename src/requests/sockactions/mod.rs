@@ -23,3 +23,5 @@ pub mod operator;
 pub use message_create_action::MessageCreateAction;
 mod thread_message_create_action;
 pub use thread_message_create_action::ThreadMessageCreateAction;
+mod topic_group_action;
+pub(crate) use topic_group_action::TopicGroupAction;

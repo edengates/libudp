@@ -27,7 +27,7 @@ use std::rc::Rc;
 use windows_sys::Win32::Foundation::ERROR_OPERATION_ABORTED;
 
 pub struct DatagramSocketChannel {
-    socket: UdpSocket,
+    socket: Rc<UdpSocket>,
     channel: Rc<DatagramChannelMixin>,
     has_remote: bool,
     pending: VecDeque<Message>,
@@ -39,9 +39,15 @@ pub struct DatagramSocketChannel {
 impl DatagramSocketChannel {
     pub(crate) fn new(socket: UdpSocket, socket_manager: SocketManager) -> Self {
         let has_remote = socket_manager.remote_address().is_some();
+        let socket = Rc::new(socket);
+        let channel = Rc::new(DatagramChannelMixin::new(socket_manager));
+        channel.buffer().borrow_mut().attach(
+            Rc::downgrade(&socket),
+            channel.socket_manager().topic_groups(),
+        );
         Self {
             socket,
-            channel: Rc::new(DatagramChannelMixin::new(socket_manager)),
+            channel,
             has_remote,
             pending: VecDeque::new(),
             sending: 0,
@@ -96,7 +102,7 @@ impl SocketHandler for DatagramSocketChannel {
             let Some(packet) = self.pending.pop_front() else {
                 break;
             };
-            manager.send_to(&self.socket, packet, self.has_remote)?;
+            manager.send_to(&*self.socket, packet, self.has_remote)?;
             self.sending += 1;
         }
         let (is_open, is_deafened) = {
@@ -106,7 +112,7 @@ impl SocketHandler for DatagramSocketChannel {
         if !self.channel.is_connected() && is_open && !is_deafened {
             while self.receiving < limit {
                 match manager
-                    .receive_from(&self.socket, self.channel.socket_manager().buffer_size())
+                    .receive_from(&*self.socket, self.channel.socket_manager().buffer_size())
                 {
                     Ok(()) => self.receiving += 1,
                     Err(error) => self.unreachable(manager, error, None)?,
@@ -255,6 +261,10 @@ mod tests {
             remote_address: None,
             is_address_shared: false,
             is_broadcast_enabled: false,
+            topic_groups: Vec::new(),
+            network_interface: None,
+            max_age: None,
+            is_loopback_enabled: true,
             receive_buffer_size: None,
             send_buffer_size: None,
             afk_timeout: None,

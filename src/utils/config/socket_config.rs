@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 #[derive(Clone)]
@@ -23,6 +23,10 @@ pub struct SocketConfig {
     pub(crate) remote_address: Option<SocketAddr>,
     pub(crate) is_address_shared: bool,
     pub(crate) is_broadcast_enabled: bool,
+    pub(crate) topic_groups: Vec<IpAddr>,
+    pub(crate) network_interface: Option<u32>,
+    pub(crate) max_age: Option<u32>,
+    pub(crate) is_loopback_enabled: bool,
     pub(crate) receive_buffer_size: Option<usize>,
     pub(crate) send_buffer_size: Option<usize>,
     pub(crate) afk_timeout: Option<Duration>,
@@ -44,6 +48,22 @@ impl SocketConfig {
 
     pub fn is_broadcast_enabled(&self) -> bool {
         self.is_broadcast_enabled
+    }
+
+    pub fn topic_groups(&self) -> &[IpAddr] {
+        &self.topic_groups
+    }
+
+    pub fn network_interface(&self) -> Option<u32> {
+        self.network_interface
+    }
+
+    pub fn max_age(&self) -> Option<u32> {
+        self.max_age
+    }
+
+    pub fn is_loopback_enabled(&self) -> bool {
+        self.is_loopback_enabled
     }
 
     pub fn receive_buffer_size(&self) -> Option<usize> {

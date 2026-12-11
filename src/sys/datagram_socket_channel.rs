@@ -26,7 +26,7 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::rc::Rc;
 
 pub struct DatagramSocketChannel {
-    socket: UdpSocket,
+    socket: Rc<UdpSocket>,
     channel: Rc<DatagramChannelMixin>,
     has_remote: bool,
     pending: VecDeque<Message>,
@@ -37,9 +37,15 @@ pub struct DatagramSocketChannel {
 impl DatagramSocketChannel {
     pub(crate) fn new(socket: UdpSocket, socket_manager: SocketManager) -> Self {
         let has_remote = socket_manager.remote_address().is_some();
+        let socket = Rc::new(socket);
+        let channel = Rc::new(DatagramChannelMixin::new(socket_manager));
+        channel.buffer().borrow_mut().attach(
+            Rc::downgrade(&socket),
+            channel.socket_manager().topic_groups(),
+        );
         Self {
             socket,
-            channel: Rc::new(DatagramChannelMixin::new(socket_manager)),
+            channel,
             has_remote,
             pending: VecDeque::new(),
             flags: 0,
@@ -300,6 +306,10 @@ mod tests {
             remote_address: None,
             is_address_shared: false,
             is_broadcast_enabled: false,
+            topic_groups: Vec::new(),
+            network_interface: None,
+            max_age: None,
+            is_loopback_enabled: true,
             receive_buffer_size: None,
             send_buffer_size: None,
             afk_timeout: None,
