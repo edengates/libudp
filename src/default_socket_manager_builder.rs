@@ -48,8 +48,8 @@ type PipelineFactory<P> = Arc<
 
 /// Used to create new instances of [`SocketManager`].
 pub struct DefaultSocketManagerBuilder<P = Rc<BufferedSink>> {
-    socket_pool: Option<ScheduledThreadPoolExecutor>,
-    factory: PipelineFactory<P>,
+    pub(crate) socket_pool: Option<ScheduledThreadPoolExecutor>,
+    pub(crate) factory: PipelineFactory<P>,
     listeners: usize,
     address: Option<SocketAddr>,
     remote_address: Option<SocketAddr>,
@@ -343,6 +343,19 @@ impl<P: EventManager> DefaultSocketManagerBuilder<P> {
     ///
     /// [`InvalidInput`]: io::ErrorKind::InvalidInput
     pub fn build(self) -> io::Result<SocketManager> {
+        let (threading_config, socket_config, provider) = self.configure()?;
+        let socket = socket::datagram(&socket_config)?;
+        let address = socket.local_addr()?;
+        let socket_manager = SocketManager::new(threading_config, socket_config, address, provider);
+        let pool = socket_manager.socket_pool().provide();
+        sync(handle::bind(pool, socket, socket_manager.clone()))?;
+        Ok(socket_manager)
+    }
+
+    /// Creates the configurations of a new [`SocketManager`], without its socket.
+    pub(crate) fn configure(
+        self,
+    ) -> io::Result<(ThreadingConfig, SocketConfig, EventManagerProvider)> {
         if self.listeners == 0 {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -385,12 +398,7 @@ impl<P: EventManager> DefaultSocketManagerBuilder<P> {
             afk_timeout: self.afk_timeout,
             timeout: self.timeout,
         };
-        let socket = socket::datagram(&socket_config)?;
-        let address = socket.local_addr()?;
-        let socket_manager = SocketManager::new(threading_config, socket_config, address, provider);
-        let pool = socket_manager.socket_pool().provide();
-        sync(handle::bind(pool, socket, socket_manager.clone()))?;
-        Ok(socket_manager)
+        Ok((threading_config, socket_config, provider))
     }
 }
 
