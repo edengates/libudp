@@ -218,12 +218,18 @@ mod tests {
         if std::net::UdpSocket::bind("[::1]:0").is_err() {
             return;
         }
-        let group = IpAddr::V4(Ipv4Addr::new(239, 255, 0, 2));
-        let socket = socket::datagram(&config("[::]:0", vec![group])).unwrap();
+        let socket = socket::datagram(&config("[::]:0", Vec::new())).unwrap();
         let socket = SockRef::from(&socket);
         assert_eq!(socket.multicast_hops_v6().unwrap(), 4);
         assert!(!socket.multicast_loop_v6().unwrap());
 
+        let group = IpAddr::V4(Ipv4Addr::new(239, 255, 0, 2));
+        let joined = join(&socket, group, Some(0));
+        // FreeBSD joins the topic groups of IPv4 on an IPv6 socket since 16.0.
+        if cfg!(target_os = "freebsd") && joined.is_err() {
+            return;
+        }
+        joined.unwrap();
         assert!(leave(&socket, group, Some(0)).is_ok());
         let mapped = IpAddr::V6(Ipv4Addr::new(239, 255, 0, 2).to_ipv6_mapped());
         assert!(join(&socket, mapped, None).is_ok());
