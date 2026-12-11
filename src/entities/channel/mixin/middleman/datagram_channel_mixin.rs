@@ -37,9 +37,8 @@ pub struct DatagramChannelMixin {
     socket_manager: SocketManager,
     buffer: Rc<RefCell<Buffer>>,
     thread_channel: ThreadChannel<Message, Message>,
-    events: EventQueue<Message>,
-    channels: RefCell<Vec<Box<dyn Any>>>,
-    top: Cell<Option<Box<dyn Any + Send + Sync>>>,
+    events: Rc<EventQueue<Message>>,
+    channels: Vec<Box<dyn Any>>,
     proxy: Rc<dyn EventManagerProxy>,
     is_connected: Cell<bool>,
     is_ready: Cell<bool>,
@@ -51,15 +50,14 @@ impl DatagramChannelMixin {
         let buffer = Rc::default();
         let thread_channel = ScheduledExecutorService::thread_channel();
         thread_channel.set_addresses(&socket_manager);
-        let events = EventQueue::default();
+        let events = Rc::default();
         let proxy = socket_manager.proxy(&buffer, &thread_channel, &events);
         Self {
             socket_manager,
             buffer,
             thread_channel,
             events,
-            channels: RefCell::new(proxy.channels()),
-            top: Cell::new(Some(proxy.thread_channel())),
+            channels: proxy.channels(),
             proxy,
             is_connected: Cell::new(false),
             is_ready: Cell::new(false),
@@ -75,7 +73,7 @@ impl DatagramChannelMixin {
         &self.buffer
     }
 
-    pub(crate) fn channels(&self) -> &RefCell<Vec<Box<dyn Any>>> {
+    pub(crate) fn channels(&self) -> &[Box<dyn Any>] {
         &self.channels
     }
 
@@ -94,11 +92,7 @@ impl DatagramChannelMixin {
     pub(crate) fn ready(self: &Rc<Self>, manager: &mut ScheduledExecutorService) {
         self.is_ready.set(true);
         manager.add_channel(self.thread_channel.id(), self.clone());
-        if let Some(top) = self.top.take() {
-            self.socket_manager
-                .channel_cache()
-                .add(self.thread_channel.id(), top);
-        }
+        self.proxy.cache(self.socket_manager.channel_cache());
         self.handle_event(manager, ChannelReadyEvent);
         if let Some(timeout) = self.socket_manager.afk_timeout() {
             manager.setup_keep_alive(timeout);
@@ -110,7 +104,6 @@ impl DatagramChannelMixin {
             self.heartbeat_start_time.set(Instant::now());
         }
         self.events
-            .borrow_mut()
             .push_back(Payload::Message(MessageReceivedEvent::new(message)));
         self.wake(manager);
     }
@@ -172,7 +165,6 @@ impl DatagramChannelMixin {
 
     fn handle_event<E: Event>(self: &Rc<Self>, manager: &mut ScheduledExecutorService, event: E) {
         self.events
-            .borrow_mut()
             .push_back(Payload::Event(event.identifier(), Box::new(event)));
         self.wake(manager);
     }
@@ -186,7 +178,7 @@ impl DatagramChannelMixin {
 }
 
 impl ChannelMixin for DatagramChannelMixin {
-    fn channels(&self) -> &RefCell<Vec<Box<dyn Any>>> {
+    fn channels(&self) -> &[Box<dyn Any>] {
         DatagramChannelMixin::channels(self)
     }
 

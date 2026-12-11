@@ -22,11 +22,11 @@ use crate::events::{ErrorEvent, Sealed};
 use crate::hooks::ListenerAdapter;
 use crate::requests::{Command, CommandQueue, Parent};
 use crate::utils::Buffer;
+use crate::utils::cache::ChannelCacheView;
 use crate::utils::{EventManager, EventQueue, Payload};
 use crate::{Message, SocketManager};
 use std::any::Any;
 use std::cell::RefCell;
-use std::collections::VecDeque;
 use std::io;
 use std::marker::PhantomData;
 use std::rc::Rc;
@@ -35,8 +35,8 @@ pub struct InterfacedEventManager<P: EventManager, L, O, E: ?Sized> {
     lower: P,
     listener: L,
     channel: DatagramChannel<O, P::Output>,
-    events: EventQueue<O>,
-    outbound: Rc<RefCell<CommandQueue<O>>>,
+    events: Rc<EventQueue<O>>,
+    outbound: Rc<CommandQueue<O>>,
     marker: PhantomData<fn(Box<E>)>,
 }
 
@@ -48,7 +48,7 @@ impl<P: EventManager, L, O: Any + Send, E: ?Sized> InterfacedEventManager<P, L, 
         buffer: &Rc<RefCell<Buffer>>,
         thread_channel: &ThreadChannel<Message, Message>,
     ) -> Self {
-        let events = EventQueue::default();
+        let events = Rc::<EventQueue<O>>::default();
         let channel = DatagramChannel::new(
             socket_manager.clone(),
             Rc::clone(buffer),
@@ -162,21 +162,17 @@ where
         channels.push(Box::new(self.channel.clone()));
     }
 
-    fn thread_channel(&self) -> Box<dyn Any + Send + Sync> {
-        Box::new(self.channel.thread_channel().clone())
+    fn cache(&self, view: &ChannelCacheView) {
+        view.add(self.channel.thread_channel().clone());
     }
 
     async fn handle(&mut self) -> io::Result<bool> {
         let mut data = self.lower.handle().await?;
-        while let Some(event) = pop_front(self.lower.events()) {
+        while let Some(event) = self.lower.events().pop_front() {
             data = true;
             self.handle_event(event).await?;
         }
-        loop {
-            let command = self.outbound.borrow_mut().pop_front();
-            let Some(command) = command else {
-                break;
-            };
+        while let Some(command) = self.outbound.pop_front() {
             data = true;
             self.handle_command(command).await?;
         }
@@ -185,11 +181,7 @@ where
 
     fn clear(&mut self) {
         self.lower.clear();
-        self.events.borrow_mut().clear();
-        self.outbound.borrow_mut().clear();
+        self.events.clear();
+        self.outbound.clear();
     }
-}
-
-fn pop_front<T>(queue: &RefCell<VecDeque<T>>) -> Option<T> {
-    queue.borrow_mut().pop_front()
 }
