@@ -37,7 +37,7 @@ pub struct DatagramChannelMixin {
     socket_manager: SocketManager,
     buffer: Rc<RefCell<Buffer>>,
     thread_channel: ThreadChannel<Message, Message>,
-    events: EventQueue<Message>,
+    events: Rc<EventQueue<Message>>,
     channels: Vec<Box<dyn Any>>,
     top: Cell<Option<Box<dyn Any + Send + Sync>>>,
     proxy: Rc<dyn EventManagerProxy>,
@@ -51,7 +51,7 @@ impl DatagramChannelMixin {
         let buffer = Rc::default();
         let thread_channel = ScheduledExecutorService::thread_channel();
         thread_channel.set_addresses(&socket_manager);
-        let events = EventQueue::default();
+        let events = Rc::default();
         let proxy = socket_manager.proxy(&buffer, &thread_channel, &events);
         Self {
             socket_manager,
@@ -110,7 +110,6 @@ impl DatagramChannelMixin {
             self.heartbeat_start_time.set(Instant::now());
         }
         self.events
-            .borrow_mut()
             .push_back(Payload::Message(MessageReceivedEvent::new(message)));
         self.wake(manager);
     }
@@ -172,7 +171,6 @@ impl DatagramChannelMixin {
 
     fn handle_event<E: Event>(self: &Rc<Self>, manager: &mut ScheduledExecutorService, event: E) {
         self.events
-            .borrow_mut()
             .push_back(Payload::Event(event.identifier(), Box::new(event)));
         self.wake(manager);
     }

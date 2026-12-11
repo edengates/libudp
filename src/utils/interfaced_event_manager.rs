@@ -26,7 +26,6 @@ use crate::utils::{EventManager, EventQueue, Payload};
 use crate::{Message, SocketManager};
 use std::any::Any;
 use std::cell::RefCell;
-use std::collections::VecDeque;
 use std::io;
 use std::marker::PhantomData;
 use std::rc::Rc;
@@ -35,7 +34,7 @@ pub struct InterfacedEventManager<P: EventManager, L, O, E: ?Sized> {
     lower: P,
     listener: L,
     channel: DatagramChannel<O, P::Output>,
-    events: EventQueue<O>,
+    events: Rc<EventQueue<O>>,
     outbound: Rc<RefCell<CommandQueue<O>>>,
     marker: PhantomData<fn(Box<E>)>,
 }
@@ -48,7 +47,7 @@ impl<P: EventManager, L, O: Any + Send, E: ?Sized> InterfacedEventManager<P, L, 
         buffer: &Rc<RefCell<Buffer>>,
         thread_channel: &ThreadChannel<Message, Message>,
     ) -> Self {
-        let events = EventQueue::default();
+        let events = Rc::<EventQueue<O>>::default();
         let channel = DatagramChannel::new(
             socket_manager.clone(),
             Rc::clone(buffer),
@@ -168,7 +167,7 @@ where
 
     async fn handle(&mut self) -> io::Result<bool> {
         let mut data = self.lower.handle().await?;
-        while let Some(event) = pop_front(self.lower.events()) {
+        while let Some(event) = self.lower.events().pop_front() {
             data = true;
             self.handle_event(event).await?;
         }
@@ -185,11 +184,7 @@ where
 
     fn clear(&mut self) {
         self.lower.clear();
-        self.events.borrow_mut().clear();
+        self.events.clear();
         self.outbound.borrow_mut().clear();
     }
-}
-
-fn pop_front<T>(queue: &RefCell<VecDeque<T>>) -> Option<T> {
-    queue.borrow_mut().pop_front()
 }
