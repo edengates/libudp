@@ -26,6 +26,7 @@ pub use platform::set_power_suppressed;
 pub(crate) use platform::*;
 pub use platform::{BorrowedSocket, Completion, CompletionService, EventArray, event};
 
+pub(crate) mod multicast;
 mod socket_handler;
 pub use socket_handler::SocketHandler;
 mod request;

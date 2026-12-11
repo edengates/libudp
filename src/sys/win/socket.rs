@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+use crate::handle::multicast;
 use crate::utils::config::SocketConfig;
 use socket2::{Domain, SockAddr, Socket, Type};
 use std::io;
@@ -57,6 +58,7 @@ pub(crate) fn datagram(config: &SocketConfig) -> io::Result<UdpSocket> {
         socket.set_send_buffer_size(size)?;
     }
     socket.bind(&SockAddr::from(address))?;
+    multicast::configure(&socket, config)?;
     if let Some(remote_address) = config.remote_address() {
         socket.connect(&SockAddr::from(remote_address))?;
     }
@@ -244,6 +246,10 @@ mod tests {
             remote_address: None,
             is_address_shared: false,
             is_broadcast_enabled: false,
+            topic_groups: Vec::new(),
+            network_interface: None,
+            max_age: None,
+            is_loopback_enabled: true,
             receive_buffer_size: None,
             send_buffer_size: None,
             afk_timeout: None,

@@ -30,7 +30,7 @@ use crate::{Message, SocketManager};
 use std::any::Any;
 use std::cell::RefCell;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -55,6 +55,10 @@ pub struct DefaultSocketManagerBuilder<P = Rc<BufferedSink>> {
     remote_address: Option<SocketAddr>,
     is_address_shared: bool,
     is_broadcast_enabled: bool,
+    topic_groups: Vec<IpAddr>,
+    network_interface: Option<u32>,
+    max_age: Option<u32>,
+    is_loopback_enabled: bool,
     receive_buffer_size: Option<usize>,
     send_buffer_size: Option<usize>,
     buffer_size: usize,
@@ -87,6 +91,10 @@ impl DefaultSocketManagerBuilder {
             remote_address: None,
             is_address_shared: false,
             is_broadcast_enabled: false,
+            topic_groups: Vec::new(),
+            network_interface: None,
+            max_age: None,
+            is_loopback_enabled: true,
             receive_buffer_size: None,
             send_buffer_size: None,
             buffer_size: 4096,
@@ -137,6 +145,46 @@ impl<P: EventManager> DefaultSocketManagerBuilder<P> {
     /// Default: `false`
     pub fn set_broadcast_enabled(mut self, is_broadcast_enabled: bool) -> Self {
         self.is_broadcast_enabled = is_broadcast_enabled;
+        self
+    }
+
+    /// Adds the topic group the socket joins once it is bound, with the `IP_ADD_MEMBERSHIP` or `IPV6_ADD_MEMBERSHIP`
+    /// option for the family of its `address`.
+    ///
+    /// A channel can join and leave topic groups later, see [`DatagramChannel::join_topic_group`].
+    ///
+    /// [`DatagramChannel::join_topic_group`]: crate::entities::channel::middleman::DatagramChannel::join_topic_group
+    pub fn add_topic_group(mut self, address: IpAddr) -> Self {
+        self.topic_groups.push(address.to_canonical());
+        self
+    }
+
+    /// Sets the index of the network interface for the topic groups, with the `IP_MULTICAST_IF` or
+    /// `IPV6_MULTICAST_IF` option.
+    ///
+    /// Default: `None` (chosen by the operating system)
+    pub fn set_network_interface(mut self, index: u32) -> Self {
+        self.network_interface = Some(index);
+        self
+    }
+
+    /// Sets value for the `IP_MULTICAST_TTL` and `IPV6_MULTICAST_HOPS` options on the socket.
+    ///
+    /// This is the number of routers that a message sent to a topic group may pass.
+    ///
+    /// Default: `None` (`1`, chosen by the operating system)
+    pub fn set_max_age(mut self, max_age: u32) -> Self {
+        self.max_age = Some(max_age);
+        self
+    }
+
+    /// Sets value for the `IP_MULTICAST_LOOP` and `IPV6_MULTICAST_LOOP` options on the socket.
+    ///
+    /// When enabled, the messages sent to a topic group are also received by the sockets of this host in that group.
+    ///
+    /// Default: `true`
+    pub fn set_loopback_enabled(mut self, is_loopback_enabled: bool) -> Self {
+        self.is_loopback_enabled = is_loopback_enabled;
         self
     }
 
@@ -320,6 +368,10 @@ impl<P: EventManager> DefaultSocketManagerBuilder<P> {
             remote_address: self.remote_address,
             is_address_shared: self.is_address_shared,
             is_broadcast_enabled: self.is_broadcast_enabled,
+            topic_groups: self.topic_groups,
+            network_interface: self.network_interface,
+            max_age: self.max_age,
+            is_loopback_enabled: self.is_loopback_enabled,
             receive_buffer_size: self.receive_buffer_size,
             send_buffer_size: self.send_buffer_size,
             buffer_size: self.buffer_size,
@@ -393,6 +445,10 @@ impl<P: EventManager> DefaultSocketManagerBuilder<P> {
             remote_address: self.remote_address,
             is_address_shared: self.is_address_shared,
             is_broadcast_enabled: self.is_broadcast_enabled,
+            topic_groups: self.topic_groups,
+            network_interface: self.network_interface,
+            max_age: self.max_age,
+            is_loopback_enabled: self.is_loopback_enabled,
             receive_buffer_size: self.receive_buffer_size,
             send_buffer_size: self.send_buffer_size,
             afk_timeout: self.afk_timeout,

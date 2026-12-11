@@ -29,7 +29,7 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::rc::Rc;
 
 pub struct DatagramSocketChannel {
-    socket: UdpSocket,
+    socket: Rc<UdpSocket>,
     channel: Rc<DatagramChannelMixin>,
     has_remote: bool,
     pending: VecDeque<crate::Message>,
@@ -41,9 +41,15 @@ pub struct DatagramSocketChannel {
 impl DatagramSocketChannel {
     pub(crate) fn new(socket: UdpSocket, socket_manager: SocketManager) -> Self {
         let has_remote = socket_manager.remote_address().is_some();
+        let socket = Rc::new(socket);
+        let channel = Rc::new(DatagramChannelMixin::new(socket_manager));
+        channel.buffer().borrow_mut().attach(
+            Rc::downgrade(&socket),
+            channel.socket_manager().topic_groups(),
+        );
         Self {
             socket,
-            channel: Rc::new(DatagramChannelMixin::new(socket_manager)),
+            channel,
             has_remote,
             pending: VecDeque::new(),
             sending: 0,
@@ -98,7 +104,7 @@ impl SocketHandler for DatagramSocketChannel {
             let Some(packet) = self.pending.pop_front() else {
                 break;
             };
-            manager.send_to(&self.socket, packet, self.has_remote)?;
+            manager.send_to(&*self.socket, packet, self.has_remote)?;
             self.sending += 1;
         }
         let (is_open, is_deafened) = {
@@ -107,7 +113,7 @@ impl SocketHandler for DatagramSocketChannel {
         };
         if !self.channel.is_connected() && is_open && !is_deafened {
             while self.receiving < limit {
-                manager.receive_from(&self.socket, self.channel.socket_manager().buffer_size())?;
+                manager.receive_from(&*self.socket, self.channel.socket_manager().buffer_size())?;
                 self.receiving += 1;
             }
         }
@@ -192,7 +198,7 @@ impl SocketHandler for DatagramSocketChannel {
 
     fn close(&mut self, manager: &mut ScheduledExecutorService) {
         self.channel.close(manager);
-        manager.cancel(&self.socket).ok();
+        manager.cancel(&*self.socket).ok();
     }
 }
 
@@ -257,6 +263,10 @@ mod tests {
             remote_address: None,
             is_address_shared: false,
             is_broadcast_enabled: false,
+            topic_groups: Vec::new(),
+            network_interface: None,
+            max_age: None,
+            is_loopback_enabled: true,
             receive_buffer_size: None,
             send_buffer_size: None,
             afk_timeout: None,

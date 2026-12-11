@@ -22,7 +22,7 @@ use crate::events::channel::update::ChannelUpdateSlowmodeEvent;
 use crate::events::channel::{ChannelDisconnectEvent, ChannelReadyEvent, ChannelTimeoutEvent};
 use crate::events::message::MessageReceivedEvent;
 use crate::events::{ErrorEvent, Event, GenericEvent};
-use crate::requests::sockactions::MessageCreateAction;
+use crate::requests::sockactions::{MessageCreateAction, SocketAction, TopicGroupAction};
 use crate::requests::{Command, Parent, WriteCompletion, send};
 use crate::utils::Buffer;
 use crate::utils::{EventQueue, Payload};
@@ -31,7 +31,7 @@ use std::any::Any;
 use std::cell::RefCell;
 use std::io;
 use std::marker::PhantomData;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Poll};
@@ -265,6 +265,43 @@ impl<N, P> DatagramChannel<N, P> {
     pub fn is_self_deafened(&self) -> bool {
         self.buffer.borrow().is_deafened()
     }
+
+    /// Joins the topic group of the `address`, with the [`network_interface`] of the [`SocketManager`].
+    ///
+    /// Once joined, this channel receives the messages that are sent to the topic group.
+    ///
+    /// [`network_interface`]: SocketManager::network_interface
+    pub fn join_topic_group(&self, address: IpAddr) -> impl SocketAction<()> + '_ {
+        TopicGroupAction::new(
+            &self.buffer,
+            address,
+            self.socket_manager.network_interface(),
+            true,
+        )
+    }
+
+    /// Leaves the topic group of the `address`.
+    pub fn leave_topic_group(&self, address: IpAddr) -> impl SocketAction<()> + '_ {
+        TopicGroupAction::new(
+            &self.buffer,
+            address,
+            self.socket_manager.network_interface(),
+            false,
+        )
+    }
+
+    /// Whether this channel has joined the topic group of the `address`.
+    pub fn is_joined(&self, address: IpAddr) -> bool {
+        self.buffer
+            .borrow()
+            .topic_groups()
+            .contains(&address.to_canonical())
+    }
+
+    /// The topic groups that this channel has joined.
+    pub fn joined_topic_groups(&self) -> Vec<IpAddr> {
+        self.buffer.borrow().topic_groups().to_vec()
+    }
 }
 
 impl<N, P> Snowflake for DatagramChannel<N, P> {
@@ -369,6 +406,10 @@ mod tests {
             remote_address: None,
             is_address_shared: false,
             is_broadcast_enabled: false,
+            topic_groups: Vec::new(),
+            network_interface: None,
+            max_age: None,
+            is_loopback_enabled: true,
             receive_buffer_size: None,
             send_buffer_size: None,
             afk_timeout: None,
