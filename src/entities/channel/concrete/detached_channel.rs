@@ -46,7 +46,7 @@ pub struct DetachedChannel<P: EventManager> {
     socket_manager: SocketManager,
     buffer: Rc<RefCell<Buffer>>,
     thread_channel: ThreadChannel<Message, Message>,
-    events: EventQueue<Message>,
+    events: Rc<EventQueue<Message>>,
     listeners: P,
     parent: Parent<P::Output>,
     messages: Vec<P::Output>,
@@ -77,7 +77,7 @@ impl<P: EventManager> DetachedChannel<P> {
         let port = Arc::new(CompletionService::new_factory()(1)?);
         let thread_channel = ThreadChannel::new(0, 0, Arc::new(Dispatcher::new(&port).0));
         let buffer = Rc::default();
-        let events = EventQueue::default();
+        let events = Rc::default();
         let listeners = factory(&socket_manager, &buffer, &thread_channel, &events);
         let parent = listeners.channel();
         let mut channel = Self {
@@ -112,7 +112,6 @@ impl<P: EventManager> DetachedChannel<P> {
             return Err(io::ErrorKind::NotConnected.into());
         }
         self.events
-            .borrow_mut()
             .push_back(Payload::Message(MessageReceivedEvent::new(message)));
         self.run()
     }
@@ -180,7 +179,6 @@ impl<P: EventManager> DetachedChannel<P> {
 
     fn handle<E: Event>(&self, event: E) {
         self.events
-            .borrow_mut()
             .push_back(Payload::Event(event.identifier(), Box::new(event)));
     }
 
@@ -218,7 +216,7 @@ impl<P: EventManager> DetachedChannel<P> {
     }
 
     fn retrieve(&mut self) {
-        for payload in self.listeners.events().borrow_mut().drain(..) {
+        while let Some(payload) = self.listeners.events().pop_front() {
             if let Payload::Message(event) = payload {
                 self.messages.push(event.message());
             }
