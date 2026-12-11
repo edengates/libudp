@@ -16,15 +16,20 @@
 
 use crate::events::GenericEvent;
 use crate::requests::WriteCompletion;
-use futures_sink::Sink;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::io;
-use std::pin::Pin;
 use std::rc::Rc;
-use std::task::{Context, Poll};
 
-pub type Parent<T> = Rc<RefCell<dyn Sink<Command<T>, Error = io::Error> + Unpin>>;
+pub type Parent<T> = Rc<dyn Requester<T>>;
+
+/// Handles the requests of a channel in order.
+pub trait Requester<T> {
+    /// Handles the `command`.
+    fn request(&self, command: Command<T>) -> io::Result<()>;
+}
+
+type Commands<T> = VecDeque<Command<T>>;
 
 pub enum Command<T> {
     Write(T, Option<WriteCompletion>),
@@ -34,50 +39,34 @@ pub enum Command<T> {
 }
 
 pub(crate) struct CommandQueue<T> {
-    commands: VecDeque<Command<T>>,
+    commands: RefCell<Commands<T>>,
 }
 
 impl<T> CommandQueue<T> {
-    pub(crate) fn pop_front(&mut self) -> Option<Command<T>> {
-        self.commands.pop_front()
+    pub(crate) fn pop_front(&self) -> Option<Command<T>> {
+        self.commands.borrow_mut().pop_front()
     }
 
-    pub(crate) fn clear(&mut self) {
-        self.commands.clear();
+    pub(crate) fn clear(&self) {
+        self.commands.borrow_mut().clear();
     }
 }
-
-impl<T> Unpin for CommandQueue<T> {}
 
 impl<T> Default for CommandQueue<T> {
     fn default() -> Self {
         Self {
-            commands: VecDeque::new(),
+            commands: RefCell::default(),
         }
     }
 }
 
-impl<T> Sink<Command<T>> for CommandQueue<T> {
-    type Error = io::Error;
-
-    fn poll_ready(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Poll::Ready(Ok(()))
-    }
-
-    fn start_send(self: Pin<&mut Self>, command: Command<T>) -> io::Result<()> {
-        self.get_mut().commands.push_back(command);
+impl<T> Requester<T> for CommandQueue<T> {
+    fn request(&self, command: Command<T>) -> io::Result<()> {
+        self.commands.borrow_mut().push_back(command);
         Ok(())
-    }
-
-    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Poll::Ready(Ok(()))
-    }
-
-    fn poll_close(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Poll::Ready(Ok(()))
     }
 }
 
 pub(crate) fn send<T>(parent: &Parent<T>, command: Command<T>) -> io::Result<()> {
-    Pin::new(&mut *parent.borrow_mut()).start_send(command)
+    parent.request(command)
 }
