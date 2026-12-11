@@ -18,8 +18,10 @@ use crate::Message;
 use crate::handle::event::Event;
 use crate::handle::{Completion, CompletionService, Request};
 use crate::utils::concurrent::{SHUTDOWN, ScheduledExecutorService};
+use bytes::BytesMut;
 use log::error;
 use rustc_hash::FxHashMap;
+use std::collections::VecDeque;
 use std::io;
 use std::mem;
 use std::os::windows::io::AsRawSocket;
@@ -35,6 +37,7 @@ pub struct EventArray {
     pub(crate) requests: FxHashMap<usize, Box<dyn Request>>,
     #[allow(clippy::vec_box)]
     pub(crate) events: Vec<Box<Event>>,
+    pub(crate) remainders: VecDeque<BytesMut>,
 }
 
 impl EventArray {
@@ -44,6 +47,7 @@ impl EventArray {
             entries: vec![unsafe { mem::zeroed() }; capacity.max(1)],
             requests: FxHashMap::default(),
             events: Vec::new(),
+            remainders: VecDeque::new(),
         }
     }
 }
@@ -81,7 +85,19 @@ impl ScheduledExecutorService {
         socket: &S,
         capacity: usize,
     ) -> io::Result<()> {
-        let event = Event::receive(self.array.events.pop(), capacity);
+        let remainders = &mut self.array.remainders;
+        let content = if remainders
+            .front_mut()
+            .is_some_and(|remainder| remainder.try_reclaim(capacity))
+        {
+            remainders.pop_front().unwrap_or_default()
+        } else {
+            if remainders.len() > self.array.requests.len() {
+                remainders.pop_front();
+            }
+            BytesMut::with_capacity(capacity)
+        };
+        let event = Event::receive(self.array.events.pop(), content);
         self.submit_request(event, |event| event.start(socket.as_raw_socket() as SOCKET))
     }
 

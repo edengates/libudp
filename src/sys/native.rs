@@ -64,8 +64,10 @@ mod linux {
     use super::{epoll, uring};
     use crate::handle::Request;
     use crate::utils::concurrent::ScheduledExecutorService;
+    use bytes::BytesMut;
     use rustc_hash::FxHashMap;
     use rustix::event::epoll::{self as poll, EventData, EventFlags};
+    use std::collections::VecDeque;
     use std::io;
     use std::os::fd::AsFd;
     use std::sync::Arc;
@@ -157,6 +159,7 @@ mod linux {
         pub(in crate::handle) requests: FxHashMap<u64, Box<dyn Request>>,
         #[allow(clippy::vec_box)]
         pub(in crate::handle) messages: Vec<Box<uring::Message>>,
+        pub(in crate::handle) remainders: VecDeque<BytesMut>,
         slot: u16,
     }
 
@@ -176,6 +179,7 @@ mod linux {
                 response_total: 0,
                 requests: FxHashMap::default(),
                 messages: Vec::new(),
+                remainders: VecDeque::new(),
                 slot: 0,
             }
         }

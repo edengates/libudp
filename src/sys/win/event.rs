@@ -53,8 +53,8 @@ impl Event {
     pub(crate) const RECEIVE: u32 = 1 << 0;
     pub(crate) const SEND: u32 = 1 << 1;
 
-    pub(crate) fn receive(event: Option<Box<Self>>, capacity: usize) -> Box<Self> {
-        let mut event = Self::new(event, BytesMut::with_capacity(capacity), Event::RECEIVE);
+    pub(crate) fn receive(event: Option<Box<Self>>, content: BytesMut) -> Box<Self> {
+        let mut event = Self::new(event, content, Event::RECEIVE);
         event.address_length = mem::size_of::<SockAddrStorage>() as i32;
         event.control_length = mem::size_of::<Control>();
         event
@@ -134,10 +134,14 @@ impl Event {
             .control
             .destination(self.message.Control.len as usize, local);
         Some(Message::received(
-            mem::take(&mut self.content),
+            self.content.split(),
             address,
             destination,
         ))
+    }
+
+    pub(crate) fn take_content(&mut self) -> BytesMut {
+        mem::take(&mut self.content)
     }
 
     fn link(&mut self, buffer: WSABUF) {

@@ -147,6 +147,7 @@ impl SocketHandler for DatagramSocketChannel {
                             result as usize,
                             self.channel.socket_manager().local_address(),
                         );
+                        manager.array.remainders.push_back(message.take_content());
                         manager.array.messages.push(message);
                         if let (content, Some(address), local_address) = data {
                             self.channel.read(
