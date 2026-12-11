@@ -15,16 +15,22 @@
  */
 
 use crate::utils::config::SocketConfig;
-use socket2::{InterfaceIndexOrAddress, Socket};
+#[cfg(not(target_os = "macos"))]
+use socket2::InterfaceIndexOrAddress;
+use socket2::Socket;
 use std::io;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
+
+/// Whether an IPv6 socket accepts only the options of IPv6, and joins the topic groups of IPv4 by their IPv4-mapped
+/// IPv6 addresses.
+const IS_IPV6_ONLY: bool = cfg!(any(target_os = "macos", target_os = "freebsd"));
 
 /// Sets the options of the topic groups on the bound `socket` and joins the topic groups of the `config`.
 ///
 /// On Linux and Windows the options of IPv4 are set on an IPv6 socket too, as it also joins the topic groups of IPv4.
 pub(crate) fn configure(socket: &Socket, config: &SocketConfig) -> io::Result<()> {
     let is_ipv6 = socket.local_addr()?.is_ipv6();
-    let is_ipv4 = !is_ipv6 || cfg!(any(target_os = "linux", windows));
+    let is_ipv4 = !is_ipv6 || !IS_IPV6_ONLY;
     if let Some(index) = config.network_interface() {
         if is_ipv4 {
             set_network_interface_v4(socket, index)?;
@@ -58,10 +64,8 @@ pub(crate) fn configure(socket: &Socket, config: &SocketConfig) -> io::Result<()
 /// Joins the topic group of the `address`, with the option of its own family and not of the family of the socket.
 pub(crate) fn join(socket: &Socket, address: IpAddr, interface: Option<u32>) -> io::Result<()> {
     let index = interface.unwrap_or(0);
-    match address.to_canonical() {
-        IpAddr::V4(address) => {
-            socket.join_multicast_v4_n(&address, &InterfaceIndexOrAddress::Index(index))
-        }
+    match group(socket, address)? {
+        IpAddr::V4(address) => join_v4(socket, &address, index),
         IpAddr::V6(address) => socket.join_multicast_v6(&address, index),
     }
 }
@@ -69,11 +73,66 @@ pub(crate) fn join(socket: &Socket, address: IpAddr, interface: Option<u32>) -> 
 /// Leaves the topic group of the `address`, with the option of its own family and not of the family of the socket.
 pub(crate) fn leave(socket: &Socket, address: IpAddr, interface: Option<u32>) -> io::Result<()> {
     let index = interface.unwrap_or(0);
-    match address.to_canonical() {
-        IpAddr::V4(address) => {
-            socket.leave_multicast_v4_n(&address, &InterfaceIndexOrAddress::Index(index))
-        }
+    match group(socket, address)? {
+        IpAddr::V4(address) => leave_v4(socket, &address, index),
         IpAddr::V6(address) => socket.leave_multicast_v6(&address, index),
+    }
+}
+
+/// Gets the address of the topic group of the `address` for the family of the `socket`.
+fn group(socket: &Socket, address: IpAddr) -> io::Result<IpAddr> {
+    match address.to_canonical() {
+        IpAddr::V4(address) if IS_IPV6_ONLY && socket.local_addr()?.is_ipv6() => {
+            Ok(IpAddr::V6(address.to_ipv6_mapped()))
+        }
+        address => Ok(address),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn join_v4(socket: &Socket, address: &Ipv4Addr, index: u32) -> io::Result<()> {
+    socket.join_multicast_v4_n(address, &InterfaceIndexOrAddress::Index(index))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn leave_v4(socket: &Socket, address: &Ipv4Addr, index: u32) -> io::Result<()> {
+    socket.leave_multicast_v4_n(address, &InterfaceIndexOrAddress::Index(index))
+}
+
+// The index in `IP_ADD_MEMBERSHIP` is ignored, so a request of RFC 3678 is used, which requires one.
+#[cfg(target_os = "macos")]
+fn join_v4(socket: &Socket, address: &Ipv4Addr, index: u32) -> io::Result<()> {
+    if index == 0 {
+        return socket.join_multicast_v4(address, &Ipv4Addr::UNSPECIFIED);
+    }
+    set_option(
+        socket,
+        libc::IPPROTO_IP,
+        libc::MCAST_JOIN_GROUP,
+        &group_request(address, index),
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn leave_v4(socket: &Socket, address: &Ipv4Addr, index: u32) -> io::Result<()> {
+    if index == 0 {
+        return socket.leave_multicast_v4(address, &Ipv4Addr::UNSPECIFIED);
+    }
+    set_option(
+        socket,
+        libc::IPPROTO_IP,
+        libc::MCAST_LEAVE_GROUP,
+        &group_request(address, index),
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn group_request(address: &Ipv4Addr, index: u32) -> libc::group_req {
+    let group = socket2::SockAddr::from(std::net::SocketAddrV4::new(*address, 0));
+    libc::group_req {
+        gr_interface: index,
+        // SAFETY: The address points to a `sockaddr_storage`, which is valid for reads.
+        gr_group: unsafe { group.as_ptr().cast::<libc::sockaddr_storage>().read() },
     }
 }
 
@@ -85,22 +144,29 @@ fn set_network_interface_v4(socket: &Socket, index: u32) -> io::Result<()> {
 
 #[cfg(unix)]
 fn set_network_interface_v4(socket: &Socket, index: u32) -> io::Result<()> {
-    use std::mem;
-    use std::os::fd::AsRawFd;
-
+    if index == 0 {
+        return socket.set_multicast_if_v4(&Ipv4Addr::UNSPECIFIED);
+    }
     let request = libc::ip_mreqn {
         imr_multiaddr: libc::in_addr { s_addr: 0 },
         imr_address: libc::in_addr { s_addr: 0 },
         imr_ifindex: index as _,
     };
-    // SAFETY: The request is valid for its size, and the descriptor is the one of the socket.
+    set_option(socket, libc::IPPROTO_IP, libc::IP_MULTICAST_IF, &request)
+}
+
+#[cfg(unix)]
+fn set_option<T>(socket: &Socket, level: i32, name: i32, value: &T) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    // SAFETY: The value is valid for its size, and the descriptor is the one of the socket.
     let result = unsafe {
         libc::setsockopt(
             socket.as_raw_fd(),
-            libc::IPPROTO_IP,
-            libc::IP_MULTICAST_IF,
-            (&raw const request).cast(),
-            mem::size_of::<libc::ip_mreqn>() as libc::socklen_t,
+            level,
+            name,
+            (value as *const T).cast(),
+            size_of::<T>() as libc::socklen_t,
         )
     };
     if result == -1 {
@@ -149,10 +215,11 @@ mod tests {
 
     #[test]
     fn configure_v6() {
-        let group = IpAddr::V4(Ipv4Addr::new(239, 255, 0, 2));
-        let Ok(socket) = socket::datagram(&config("[::]:0", vec![group])) else {
+        if std::net::UdpSocket::bind("[::1]:0").is_err() {
             return;
-        };
+        }
+        let group = IpAddr::V4(Ipv4Addr::new(239, 255, 0, 2));
+        let socket = socket::datagram(&config("[::]:0", vec![group])).unwrap();
         let socket = SockRef::from(&socket);
         assert_eq!(socket.multicast_hops_v6().unwrap(), 4);
         assert!(!socket.multicast_loop_v6().unwrap());
@@ -166,5 +233,36 @@ mod tests {
         if join(&socket, group, None).is_ok() {
             assert!(leave(&socket, group, None).is_ok());
         }
+    }
+
+    #[cfg(windows)]
+    fn loopback() -> u32 {
+        1
+    }
+
+    #[cfg(unix)]
+    fn loopback() -> u32 {
+        let name = if cfg!(target_os = "linux") {
+            c"lo"
+        } else {
+            c"lo0"
+        };
+        // SAFETY: The name is a valid C string.
+        unsafe { libc::if_nametoindex(name.as_ptr()) }
+    }
+
+    #[test]
+    fn network_interface() {
+        let index = loopback();
+        assert_ne!(index, 0);
+        let group = IpAddr::V4(Ipv4Addr::new(239, 255, 0, 4));
+        let socket = socket::datagram(&SocketConfig {
+            network_interface: Some(index),
+            ..config("0.0.0.0:0", vec![group])
+        })
+        .unwrap();
+        let socket = SockRef::from(&socket);
+        assert!(leave(&socket, group, Some(index)).is_ok());
+        assert!(leave(&socket, group, Some(index)).is_err());
     }
 }
