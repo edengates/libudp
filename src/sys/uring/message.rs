@@ -34,8 +34,7 @@ pub struct Message {
 }
 
 impl Message {
-    pub(crate) fn receive(message: Option<Box<Self>>, capacity: usize) -> Box<Self> {
-        let content = BytesMut::with_capacity(capacity);
+    pub(crate) fn receive(message: Option<Box<Self>>, content: BytesMut) -> Box<Self> {
         let mut message = Self::new(message, content);
         message.vector.iov_base = message.content.spare_capacity_mut().as_mut_ptr().cast();
         message.vector.iov_len = message.content.capacity();
@@ -87,11 +86,7 @@ impl Message {
         let destination = unsafe { socket::destination(&self.header, local) };
         let storage = mem::replace(&mut self.address, SockAddrStorage::zeroed());
         let address = unsafe { SockAddr::new(storage, self.header.msg_namelen) };
-        (
-            mem::take(&mut self.content),
-            address.as_socket(),
-            destination,
-        )
+        (self.content.split(), address.as_socket(), destination)
     }
 
     pub(crate) fn take_content(&mut self) -> BytesMut {

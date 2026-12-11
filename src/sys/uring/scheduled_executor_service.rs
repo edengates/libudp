@@ -19,6 +19,7 @@ use crate::handle::Request;
 use crate::handle::event::Event;
 use crate::handle::uring::{CompletionService, Message, event};
 use crate::utils::concurrent::{DISPATCH, SHUTDOWN, ScheduledExecutorService};
+use bytes::BytesMut;
 use io_uring::{cqueue, opcode, squeue, types};
 use std::io;
 use std::os::fd::AsRawFd;
@@ -96,7 +97,19 @@ impl ScheduledExecutorService {
         socket: &S,
         capacity: usize,
     ) -> io::Result<()> {
-        let mut message = Message::receive(self.array.messages.pop(), capacity);
+        let remainders = &mut self.array.remainders;
+        let content = if remainders
+            .front_mut()
+            .is_some_and(|remainder| remainder.try_reclaim(capacity))
+        {
+            remainders.pop_front().unwrap_or_default()
+        } else {
+            if remainders.len() > self.array.requests.len() {
+                remainders.pop_front();
+            }
+            BytesMut::with_capacity(capacity)
+        };
+        let mut message = Message::receive(self.array.messages.pop(), content);
         let recv = opcode::RecvMsg::new(types::Fd(socket.as_raw_fd()), message.header());
         self.submit_request(recv.build(), opcode::RecvMsg::CODE, message)
     }
