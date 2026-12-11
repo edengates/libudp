@@ -31,7 +31,8 @@ const IS_IPV6_ONLY: bool = cfg!(any(target_os = "macos", target_os = "freebsd"))
 pub(crate) fn configure(socket: &Socket, config: &SocketConfig) -> io::Result<()> {
     let is_ipv6 = socket.local_addr()?.is_ipv6();
     let is_ipv4 = !is_ipv6 || !IS_IPV6_ONLY;
-    if let Some(index) = config.network_interface() {
+    // The index `0` is the interface of the operating system, which macOS rejects.
+    if let Some(index) = config.network_interface().filter(|&index| index != 0) {
         if is_ipv4 {
             set_network_interface_v4(socket, index)?;
         }
@@ -144,9 +145,6 @@ fn set_network_interface_v4(socket: &Socket, index: u32) -> io::Result<()> {
 
 #[cfg(unix)]
 fn set_network_interface_v4(socket: &Socket, index: u32) -> io::Result<()> {
-    if index == 0 {
-        return socket.set_multicast_if_v4(&Ipv4Addr::UNSPECIFIED);
-    }
     let request = libc::ip_mreqn {
         imr_multiaddr: libc::in_addr { s_addr: 0 },
         imr_address: libc::in_addr { s_addr: 0 },
