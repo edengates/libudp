@@ -474,6 +474,9 @@ mod tests {
         assert_eq!(manager.send_buffer_size(), Some(32768));
         assert_eq!(manager.buffer_size(), 8192);
         assert_eq!(manager.afk_timeout(), Some(Duration::from_secs(5)));
+        let channel = &manager.channels::<Message, Message>()[0];
+        assert_eq!(channel.local_address(), Some(manager.local_address()));
+        assert_eq!(channel.remote_address(), Some(remote_address));
         manager.shutdown_now().unwrap();
     }
 
@@ -504,6 +507,9 @@ mod tests {
         let (length, sender) = client.recv_from(&mut data).unwrap();
         assert_eq!(&data[..length], b"ping");
         assert_eq!(sender, manager.local_address());
+        let channel = &manager.channels::<Message, Message>()[0];
+        assert_eq!(channel.local_address(), Some(manager.local_address()));
+        assert_eq!(channel.remote_address(), None);
         manager.shutdown_now().unwrap();
     }
 }

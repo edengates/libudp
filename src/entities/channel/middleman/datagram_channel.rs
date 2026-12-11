@@ -106,6 +106,13 @@ impl<N, P> DatagramChannel<N, P> {
         self.socket_manager.remote_address()
     }
 
+    /// The local address of this channel.
+    ///
+    /// It is the address that the socket is bound to. It is `None` before the channel is ready.
+    pub fn local_address(&self) -> Option<SocketAddr> {
+        self.thread_channel.local_address()
+    }
+
     /// The data mappings to use in [`SocketManager`], shared by all of its channels.
     pub fn context_map(&self) -> &TypedDashMap {
         self.socket_manager.context_map()
